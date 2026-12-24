@@ -1,0 +1,15 @@
+{
+  "name": "@buildmoot/server",
+  "version": "0.0.0",
+  "private": true,
+  "license": "AGPL-3.0-only",
+  "type": "module",
+  "dependencies": {
+    "@buildmoot/db": "0.0.0",
+    "@buildmoot/shared": "0.0.0",
+    "@fastify/cookie": "11.1.6",
+    "@fastify/static": "11.0.0",
+    "@fastify/websocket": "11.3.8",
+    "fastify": "5.12.10"
+  }
+}

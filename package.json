@@ -1,0 +1,49 @@
+{
+  "name": "buildmoot",
+  "version": "0.0.0",
+  "private": true,
+  "description": "A web app where people and AI coding agents work in one shared session",
+  "license": "AGPL-3.0-only",
+  "type": "module",
+  "engines": {
+    "node": ">=22.12"
+  },
+  "scripts": {
+    "backup": "node scripts/backup.mjs",
+    "backup:test": "node scripts/backup.mjs --test",
+    "build": "npm run build --workspace @buildmoot/web",
+    "check": "npm run check:format && npm run check:secrets && npm run check:licences && npm run check:types && npm test",
+    "check:format": "prettier --check .",
+    "check:licences": "node scripts/check-licences.mjs",
+    "check:secrets": "secretlint --secretlintignore .gitignore \"**/*\"",
+    "check:types": "tsc -p . && tsc -p apps/web",
+    "create-encryption-key": "node scripts/create-encryption-key.mjs",
+    "db:down": "docker compose stop database",
+    "db:up": "docker compose up --detach --wait database",
+    "dev": "concurrently --kill-others --names server,runner,web \"npm:dev:server\" \"npm:dev:runner\" \"npm:dev:web\"",
+    "dev:fake-github": "node --experimental-strip-types apps/server/src/fake-github.ts",
+    "dev:runner": "node --env-file-if-exists=.env --experimental-strip-types --watch apps/runner/src/main.ts",
+    "dev:server": "node --env-file-if-exists=.env --experimental-strip-types --watch apps/server/src/main.ts 3100",
+    "dev:web": "npm run dev --workspace @buildmoot/web",
+    "format": "prettier --write .",
+    "invite": "node --env-file-if-exists=.env --experimental-strip-types --disable-warning=ExperimentalWarning apps/server/src/invite.ts",
+    "sandbox:build": "docker build --tag buildmoot-sandbox sandbox",
+    "test": "node --experimental-strip-types --test \"scripts/*.test.mjs\" \"packages/*/src/*.test.ts\" \"apps/*/src/*.test.ts\"",
+    "test:claude": "node --env-file-if-exists=.env --experimental-strip-types --test apps/runner/src/claude.e2e.ts",
+    "test:stage": "node --env-file-if-exists=.env --experimental-strip-types --test apps/runner/src/stage.e2e.ts",
+    "test:sandbox": "node --experimental-strip-types --test apps/runner/src/sandbox.e2e.ts"
+  },
+  "devDependencies": {
+    "@types/node": "22.20.8",
+    "@types/pg": "8.23.1",
+    "@types/ws": "8.18.2",
+    "concurrently": "10.1.0",
+    "prettier": "3.10.3",
+    "secretlint": "14.1.0",
+    "typescript": "7.1.2"
+  },
+  "workspaces": [
+    "packages/*",
+    "apps/*"
+  ]
+}

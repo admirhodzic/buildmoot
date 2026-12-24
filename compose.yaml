@@ -1,0 +1,37 @@
+# Local development only. The database is reachable from this computer alone.
+services:
+  database:
+    image: postgres:17-alpine
+    environment:
+      POSTGRES_USER: buildmoot
+      POSTGRES_PASSWORD: buildmoot
+    ports: ["127.0.0.1:5439:5432"]
+    volumes: ["database:/var/lib/postgresql/data"]
+    healthcheck:
+      test:
+        ["CMD", "pg_isready", "--username", "buildmoot", "--host", "127.0.0.1"]
+      interval: 1s
+      retries: 60
+
+  # `docker compose --profile app up --build` runs the image that a deployment would use.
+  server:
+    profiles: [app]
+    build: .
+    environment: &app
+      PGHOST: database
+      PGPORT: "5432"
+      PUBLIC_URL: http://localhost:3100
+      GITHUB_CLIENT_ID: ${GITHUB_CLIENT_ID:-}
+      GITHUB_CLIENT_SECRET: ${GITHUB_CLIENT_SECRET:-}
+      KEY_ENCRYPTION_KEY: ${KEY_ENCRYPTION_KEY:-}
+    ports: ["127.0.0.1:3100:3100"]
+    depends_on: { database: { condition: service_healthy } }
+  runner:
+    profiles: [app]
+    build: .
+    command: ["apps/runner/src/main.ts"]
+    environment: *app
+    depends_on: { database: { condition: service_healthy } }
+
+volumes:
+  database:

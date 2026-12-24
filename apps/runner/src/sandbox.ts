@@ -1,0 +1,63 @@
+import type { Readable, Writable } from "node:stream";
+
+export interface ExecOptions {
+  /** Values for $1, $2… in the script, so that they are never read as code. */
+  args?: string[];
+  cwd?: string;
+  input?: Readable;
+  onOutput?: (text: string) => void;
+}
+
+/** A program that keeps running in the sandbox while the runner talks to it. */
+export interface SandboxProcess {
+  input: Writable;
+  output: Readable;
+  /** Settles when the program ends. Gives the last lines of its error output. */
+  closed: Promise<string>;
+}
+
+/** An isolated computer for one run. Docker provides it for now, and a hosted provider can later. */
+export interface Sandbox {
+  name: string;
+  /** How programs inside reach the model. The token works only here and is not the real key. */
+  model: { url: string; token: string };
+  /** Runs a shell script and returns its exit code. */
+  exec(script: string, options?: ExecOptions): Promise<number>;
+  start(
+    command: string[],
+    options: { cwd: string; env: Record<string, string> },
+  ): SandboxProcess;
+  /** Removes the sandbox and everything in it. The last `onUsage` comes before this ends. */
+  remove(): Promise<void>;
+}
+
+/** The sandbox was built from older files than this runner's, so its rules may not hold. */
+export class SandboxOutdated extends Error {
+  override message =
+    "This server's sandbox image is out of date. Its operator needs to run: npm run sandbox:build";
+}
+
+/** What a sandbox has spent so far. */
+export interface Usage {
+  /** In millionths of a dollar. */
+  spent: number;
+  /** A request was refused because the limit is reached. */
+  limited: boolean;
+}
+
+export interface SandboxOptions {
+  /** The only hosts that can be reached from inside. */
+  allow: string[];
+  /** Stays outside the sandbox. Without it, programs inside cannot reach the model. */
+  anthropic?: {
+    key: string;
+    url: string;
+    /** What the sandbox may spend, in millionths of a dollar. */
+    limit: number;
+    onUsage: (usage: Usage) => void;
+  };
+  /** Stops whatever is running, for example when time is up. */
+  signal: AbortSignal;
+  /** When a sandbox may be removed if its runner has crashed. */
+  lifetimeMs?: number;
+}

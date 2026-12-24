@@ -1,0 +1,11 @@
+{
+  "name": "@buildmoot/runner",
+  "version": "0.0.0",
+  "private": true,
+  "license": "AGPL-3.0-only",
+  "type": "module",
+  "dependencies": {
+    "@buildmoot/db": "0.0.0",
+    "@buildmoot/shared": "0.0.0"
+  }
+}
