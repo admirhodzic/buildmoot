@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
+import { once } from "node:events";
 import type { AddressInfo } from "node:net";
 import { setTimeout as sleep } from "node:timers/promises";
 import { test, type TestContext } from "node:test";
@@ -227,17 +228,22 @@ test("only signed-in members can listen, and only from Buildmoot's own page", as
 test("someone who is removed or signs out hears nothing more", async (t) => {
   const { pool, ana, ben, post, open, listen, follow, until } = await setup(t);
   const anas = follow(ana.token);
-  const bens = listen(open(ben.token));
   const second = await db.signIn(pool, { id: 1, login: "user1" });
-  const signedOut = listen(open(second!));
+  const sockets = [open(ben.token), open(second!)];
+  // People are shown as present just before they get the history, so wait for the history itself.
+  const started = sockets.map((socket) =>
+    once(socket, "message", { signal: AbortSignal.timeout(5000) }),
+  );
+  const [bens, signedOut] = sockets.map(listen);
+  await Promise.all(started);
   await until(() => anas.names() === "user1,user2", "Ben is not seen");
   await db.removePerson(pool, "Team", 2);
   await db.signOut(pool, second!);
   await post("secret");
   await until(() => anas.names() === "user1", "Ben is still shown");
   for (const [ended, code] of [
-    [await bens, 4404],
-    [await signedOut, 4401],
+    [await bens!, 4404],
+    [await signedOut!, 4401],
   ] as const) {
     assert.equal(ended.code, code);
     assert.match(ended.received, /Goal/);
