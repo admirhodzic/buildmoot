@@ -18,6 +18,16 @@ import { fileURLToPath } from "node:url";
 type Answer = (response: ServerResponse, body: any) => void;
 const MODEL = "claude-sonnet-5-6"; // $2 in, $10 out, for a million tokens
 
+/** Repeats a check until it passes. Reports do not come with the answer, so they may be later. */
+async function soon(check: () => void) {
+  for (const end = Date.now() + 5000; ; await sleep(5))
+    try {
+      return check();
+    } catch (error) {
+      if (Date.now() > end) throw error;
+    }
+}
+
 async function setup(
   t: TestContext,
   limit = 1_000_000,
@@ -259,11 +269,12 @@ test("the cost is counted as Anthropic charges it", async (t) => {
       const [status] = await ask({ model: next[0], stream: isStream });
       assert.equal(status, 200);
       total += next[3];
-      await sleep(30);
-      assert.equal(
-        reports.at(-1)!.spent,
-        Math.ceil(total),
-        JSON.stringify(next),
+      await soon(() =>
+        assert.equal(
+          reports.at(-1)!.spent,
+          Math.ceil(total),
+          JSON.stringify(next),
+        ),
       );
     }
   }
@@ -302,11 +313,13 @@ test("requests are refused once the limit is reached", async (t) => {
   assert.equal(refused, 400);
   assert.match(text, /reached its spending limit/);
   assert.equal(received.length, 3);
-  assert.deepEqual(reports, [
-    { spent: 1500, limited: false },
-    { spent: 3000, limited: false },
-    { spent: 3000, limited: true },
-  ]);
+  await soon(() =>
+    assert.deepEqual(reports, [
+      { spent: 1500, limited: false },
+      { spent: 3000, limited: false },
+      { spent: 3000, limited: true },
+    ]),
+  );
 });
 
 test("many requests at the same moment cannot spend the same money", async (t) => {
@@ -323,7 +336,7 @@ test("many requests at the same moment cannot spend the same money", async (t) =
   );
   assert.equal(all.filter(([status]) => status === 200).length, 3); // 4000 each
   assert.equal(received.length, 3);
-  assert.equal(reports.at(-1)!.spent, 12_000);
+  await soon(() => assert.equal(reports.at(-1)!.spent, 12_000));
 });
 
 test("leaving before the end does not make a request free", async (t) => {
@@ -347,13 +360,13 @@ test("leaving before the end does not make a request free", async (t) => {
   const first = await leave();
   first.over.abort();
   await assert.rejects(first.asking);
-  await sleep(100);
-  assert.equal(reports.at(-1)!.spent, 2500); // the known input, and at most 50 tokens of output
+  // The known input, and at most 50 tokens of output.
+  await soon(() => assert.equal(reports.at(-1)!.spent, 2500));
 
   starts = false; // not even the input is known
   const second = await leave();
   second.over.abort();
-  await sleep(100);
+  await soon(() => assert.ok(reports.at(-1)!.spent > 2500));
   const { spent } = reports.at(-1)!;
   assert.ok(spent > 3000 && spent < 3200, String(spent));
 
@@ -361,7 +374,7 @@ test("leaving before the end does not make a request free", async (t) => {
   await leave();
   proxy.stdin.end(); // the run ends in the middle of an answer
   await once(proxy, "close");
-  assert.ok(reports.at(-1)!.spent >= spent + 2500);
+  await soon(() => assert.ok(reports.at(-1)!.spent >= spent + 2500));
 });
 
 test("another provider needs only its own file", async (t) => {
@@ -400,7 +413,9 @@ test("another provider needs only its own file", async (t) => {
   ]);
   assert.equal((await to("/ask"))[0], 200);
   assert.equal((await to("/ask"))[0], 402);
-  assert.deepEqual(reports.at(-1), { spent: 120, limited: true });
+  await soon(() =>
+    assert.deepEqual(reports.at(-1), { spent: 120, limited: true }),
+  );
   assert.equal(received.length, 2);
 });
 
@@ -590,6 +605,8 @@ test("a Codex run ends at its limit, and leaving early is not free", async (t) =
     message: "Buildmoot: this run reached its spending limit",
     ...{ type: "invalid_request_error", param: null, code: null },
   });
-  assert.deepEqual(reports.at(-1), { spent: spent + 6000, limited: true });
+  await soon(() =>
+    assert.deepEqual(reports.at(-1), { spent: spent + 6000, limited: true }),
+  );
   assert.equal(received.length, 2);
 });
