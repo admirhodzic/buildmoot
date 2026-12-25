@@ -78,6 +78,7 @@ test("tasks approved at the same moment are combined one after another", async (
     ...jobs.map((job) => approve(job)),
     approve(jobs[0]!, s.ben), // two people press the same button
   ]);
+  t.mock.method(Date, "now", () => 1); // so that everything happens in the same moment
   const order = [];
   let head: string | null = null;
   for (let i = 0; i < 3; i++) {

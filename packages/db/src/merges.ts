@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import type { Actor, ChangeCount, MergeOutcome } from "@buildmoot/shared";
 import {
   clean,
@@ -217,7 +218,7 @@ export async function claimMerge(
   if (!rows[0]) return null;
   const { id, sessionId } = rows[0];
   const command = {
-    ...{ sessionId, key: `merge:${id}:claim:${runnerId}:${Date.now()}` },
+    ...{ sessionId, key: `merge:${id}:claim:${randomUUID()}` },
     ...{ actor: SYSTEM, name: "claimMerge", input: {} },
   };
   // Holds the session's lock, so that two runners cannot both take it.
