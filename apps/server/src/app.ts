@@ -7,6 +7,8 @@ import fastifyWebsocket from "@fastify/websocket";
 import Fastify, { type FastifyError, type FastifyInstance } from "fastify";
 import {
   CannotPublish,
+  FileNotFound,
+  FileProblem,
   KeyMissing,
   KeyReused,
   ProjectNotFound,
@@ -77,7 +79,11 @@ export function createApp(
         error: `${error.agent} is ending this run, so it did not get your message. Send it again in a moment.`,
       });
     }
-    if (error instanceof CannotPublish || error instanceof TaskProblem)
+    if (
+      error instanceof CannotPublish ||
+      error instanceof TaskProblem ||
+      error instanceof FileProblem
+    )
       return reply.code(409).send({ error: error.message });
     if (error instanceof AccountNotFound)
       return reply.code(422).send({ error: error.message });
@@ -90,7 +96,8 @@ export function createApp(
       error instanceof SessionNotFound ||
       error instanceof ProjectNotFound ||
       error instanceof RunNotFound ||
-      error instanceof TaskNotFound
+      error instanceof TaskNotFound ||
+      error instanceof FileNotFound
     ) {
       return reply.code(404).send({ error: "Not found" });
     }
@@ -100,6 +107,8 @@ export function createApp(
         .send({ error: "This was already used for something else" });
     }
     const status = error.statusCode ?? 500;
+    if (status === 413)
+      return reply.code(422).send({ error: "This is too large to send." });
     if (status < 500) return reply.code(status).send({ error: error.message });
     report("server", error, {
       method: request.method,

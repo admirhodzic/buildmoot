@@ -2,15 +2,19 @@ import { useEffect, useMemo, useState, type MouseEvent } from "react";
 
 /** What a session's page shows beside the conversation, or in its place on a small screen. */
 export type View =
-  | { name: "conversation" | "tasks" | "code" }
+  | { name: "conversation" | "tasks" | "files" | "code" }
   /** One task, by its id. */
-  | { name: "task"; id: string };
+  | { name: "task"; id: string }
+  /** One file, or what one version of it changed. */
+  | { name: "file"; id: string; version?: number };
 export const SETTINGS = ["repositories", "agents", "people", "system"] as const;
 export type SettingsPart = (typeof SETTINGS)[number];
 export type Route =
   | { page: "home" }
   | { page: "settings"; part: SettingsPart }
   | { page: "session"; id: string; view: View };
+
+const PARTS = ["tasks", "files", "code"] as const;
 
 export function readRoute(path: string, hash: string): Route {
   const id = path.match(/^\/sessions\/([0-9a-f-]{36})\/?$/i)?.[1];
@@ -24,11 +28,16 @@ export function readRoute(path: string, hash: string): Route {
   }
   if (!id) return { page: "home" };
   const task = hash.match(/^#tasks\/([0-9a-f-]{36})$/i)?.[1];
+  const file = hash.match(/^#files\/([0-9a-f-]{36})(?:\/(\d{1,9}))?$/i);
+  const part = PARTS.find((name) => hash === `#${name}`);
   const view: View = task
     ? { name: "task", id: task }
-    : hash === "#tasks" || hash === "#code"
-      ? { name: hash === "#code" ? "code" : "tasks" }
-      : { name: "conversation" };
+    : file
+      ? {
+          ...{ name: "file", id: file[1]! },
+          ...(file[2] && { version: Number(file[2]) }),
+        }
+      : { name: part ?? "conversation" };
   return { page: "session", id, view };
 }
 
@@ -41,7 +50,9 @@ export const sessionPath = (
       ? ""
       : view.name === "task"
         ? `#tasks/${view.id}`
-        : `#${view.name}`
+        : view.name === "file"
+          ? `#files/${view.id}${view.version ? `/${view.version}` : ""}`
+          : `#${view.name}`
   }`;
 
 export const settingsPath = (part: SettingsPart) => `/settings/${part}`;

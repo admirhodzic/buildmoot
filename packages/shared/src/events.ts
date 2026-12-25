@@ -1,3 +1,4 @@
+import type { FileRef } from "./files.ts";
 import type { TaskFields } from "./tasks.ts";
 
 export interface Actor {
@@ -7,14 +8,44 @@ export interface Actor {
 
 /** Every kind of event and what it carries. Add new kinds here. */
 export interface EventPayloads {
-  "session.created": { goal: string };
+  "session.created": { goal: string; withoutRepository?: boolean };
   /** With a `runId` it is for the agent that does this run. Without one it is only for people. */
   "message.posted": {
     text: string;
     runId?: string;
     /** The agent drops what it is doing to read this. */
     urgent?: boolean;
+    /** What came with it. */
+    files?: FileRef[];
   };
+  /** A file is new, or it has a new version. `version` counts 1, 2, 3… */
+  "file.saved": {
+    fileId: string;
+    version: number;
+    name: string;
+    /** In bytes. */
+    size: number;
+    /** Whether people can edit it together. This never changes. */
+    isText: boolean;
+    /** The run in which an agent made this. */
+    runId?: string;
+    /** Everyone who edited the text since the version before. The actor is one of them. */
+    editors?: string[];
+    /** The earlier version that someone brought back. */
+    restores?: number;
+    /** It came with a message, which follows. */
+    isAttached?: boolean;
+  };
+  "file.removed": { fileId: string };
+  /** `quote` is the part of the text that it is about, or empty for all of it. */
+  "file.commented": {
+    commentId: string;
+    fileId: string;
+    version: number;
+    quote: string;
+    text: string;
+  };
+  "file.comment_resolved": { commentId: string };
   /** Added at the end of the list. */
   "task.created": TaskFields & {
     taskId: string;
@@ -38,8 +69,11 @@ export interface EventPayloads {
     taskId?: string;
     /** The agent only drafts tasks and changes no code. Such a run has no task of its own. */
     plan?: boolean;
-    repository: string;
+    /** Without one, the agent only works on the session's files. */
+    repository?: string;
     task: string;
+    /** What came with the request. */
+    files?: FileRef[];
     /** Who does it. Runs from before there were several agents do not say, and were Claude's. */
     agent?: { id: string; name: string };
     retryOf: string | null;
@@ -60,10 +94,10 @@ export interface EventPayloads {
   };
   /** A runner has it. Before that it waits for its turn. */
   "run.preparing": { runId: string };
-  /** The code is in place and the agent begins. `commit` is where the session's code began. */
+  /** All is in place and the agent begins. `commit` is where the session's code began, if it has any. */
   "run.started": {
     runId: string;
-    commit: string;
+    commit?: string;
     /** The run whose work was the newest part of the code that it starts from. */
     continues?: string | null;
     /** Files in which the earlier work on this task does not fit the newest code. The agent resolves that. */
@@ -104,6 +138,8 @@ export interface EventPayloads {
       findings?: Finding[];
       /** How many tasks it drafted. */
       tasks?: number;
+      /** Files that the agent left but that could not be saved, and why. */
+      unsaved?: { name: string; problem: string }[];
     };
   /** A person decided that nobody has to do anything about this. `runId` is the review's. */
   "finding.dismissed": { runId: string; findingId: string };

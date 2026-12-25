@@ -35,10 +35,10 @@ export function Tasks({ isPlanning }: { isPlanning: boolean }) {
       !missingFor(agent)
     );
   });
-  const choice = projects.length > 1 && (
+  const choice = projects.length > 0 && (
     <ProjectChoice
       projects={projects}
-      value={project?.id}
+      value={project && project.id}
       onChange={session.setProject}
     />
   );
@@ -57,11 +57,16 @@ export function Tasks({ isPlanning }: { isPlanning: boolean }) {
         <div className="progress">
           <div className="row">
             <h2>
-              {done} of {plural(tasks.length, "task")} merged
+              {done} of {plural(tasks.length, "task")}{" "}
+              {project === null ? "done" : "merged"}
             </h2>
             {choice}
           </div>
-          <progress value={done} max={tasks.length} aria-label="Merged tasks" />
+          <progress
+            value={done}
+            max={tasks.length}
+            aria-label="Finished tasks"
+          />
         </div>
       )}
       <ApprovePlan />
@@ -69,18 +74,19 @@ export function Tasks({ isPlanning }: { isPlanning: boolean }) {
         <div className="decision">
           <p>
             Up to three runs work at the same time in a workspace, each in its
-            own copy of the code. Tasks that wait for others start by themselves
-            once those are merged.
+            own copy of the {project === null ? "files" : "code"}. Tasks that
+            wait for others start by themselves once those are{" "}
+            {project === null ? "done" : "merged"}.
           </p>
           <div className="buttons">
             <Action
               icon="play"
               look="primary"
-              disabled={!project}
+              disabled={project === undefined}
               onClick={() =>
                 send("plan/start", {
                   tasks: asSeen(startable),
-                  projectId: project!.id,
+                  projectId: project?.id ?? null,
                 })
               }
             >
@@ -117,9 +123,10 @@ export function Tasks({ isPlanning }: { isPlanning: boolean }) {
           missingFor(agent) ??
           (isPlanning ? "An agent is already drafting a plan." : null)
         }
-        busy={!project}
+        busy={project === undefined}
+        isOnlyFiles={project === null}
         onAsk={async (agentId, text) => {
-          const body = { projectId: project!.id, agentId, text };
+          const body = { projectId: project?.id ?? null, agentId, text };
           if (!(await send("plan", body))) return false;
           session.show({ name: "conversation" });
           return true;
@@ -132,7 +139,8 @@ export function Tasks({ isPlanning }: { isPlanning: boolean }) {
 function Row({ task, number }: { task: Task; number: number }) {
   const { details, list, nameOf, runsOf } = useSession();
   const { tasks } = list;
-  const stage = stageOf(task, runsOf(task.id).at(-1));
+  const run = runsOf(task.id).at(-1);
+  const stage = stageOf(task, run);
   const agent = details.agents.find((a) => a.id === task.agentId);
   const waiting = tasks.flatMap((t, i) =>
     task.waitsFor.includes(t.id) && !isFinished(t) ? [i + 1] : [],
@@ -155,7 +163,7 @@ function Row({ task, number }: { task: Task; number: number }) {
             )}
           </span>
         </span>
-        <StagePill stage={stage} />
+        <StagePill stage={stage} isCode={!run || Boolean(run.repository)} />
         {agent ? (
           <span title={agent.name}>
             <Avatar name={agent.name} isAgent />
@@ -218,6 +226,8 @@ interface PlanFormProps {
   /** Why this agent cannot plan now, or null. */
   obstacleFor: (agent: Agent) => string | null;
   busy: boolean;
+  /** Whether there is no repository. */
+  isOnlyFiles: boolean;
   /** Resolves to whether the agent was asked. */
   onAsk: (agentId: string, text: string) => Promise<boolean>;
 }
@@ -225,6 +235,7 @@ interface PlanFormProps {
 /** Asks an agent to draft tasks. */
 function PlanForm(props: PlanFormProps) {
   const { agents, isFirst, hasGoal, obstacleFor, busy, onAsk } = props;
+  const { isOnlyFiles } = props;
   const [agentId, setAgentId] = useState("");
   const [text, setText] = useState("");
   const agent =
@@ -248,8 +259,9 @@ function PlanForm(props: PlanFormProps) {
         }}
       >
         <p className="help">
-          The agent reads the repository and proposes tasks. It changes no code,
-          and it counts as one run with the usual spending limit.
+          The agent reads the {isOnlyFiles ? "session’s files" : "repository"}{" "}
+          and proposes tasks. It changes nothing, and it counts as one run with
+          the usual spending limit.
           {!isFirst &&
             " It can also redo tasks from an earlier draft that nobody has changed or approved, if you ask for that."}
         </p>

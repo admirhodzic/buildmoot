@@ -20,7 +20,7 @@ export const firstLine = (text: string) => text.trim().split("\n")[0]!;
 export const nameOfSession = (text: string) => firstLine(text) || "New chat";
 
 /** One of six colours that always goes with the same name. */
-const hueOf = (name: string) =>
+export const hueOf = (name: string) =>
   [...name].reduce((sum, c) => (sum * 31 + c.codePointAt(0)!) % 997, 7) % 6;
 
 /** Decoration beside a name that is written out, so screen readers skip it. */
@@ -71,8 +71,15 @@ const STAGES: Record<Stage, [string, Tone]> = {
   problem: ["Not merged", "bad"],
   done: ["Merged", "good"],
 };
-export const StagePill = ({ stage }: { stage: Stage }) => (
-  <Pill tone={STAGES[stage][1]}>{STAGES[stage][0]}</Pill>
+interface StagePillProps {
+  stage: Stage;
+  /** Whether it is about code. Documents are not merged. */
+  isCode: boolean;
+}
+export const StagePill = ({ stage, isCode }: StagePillProps) => (
+  <Pill tone={STAGES[stage][1]}>
+    {stage === "done" && !isCode ? "Done" : STAGES[stage][0]}
+  </Pill>
 );
 
 export function Time({ at }: { at: string }) {

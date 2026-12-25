@@ -3,6 +3,7 @@ import pg from "pg";
 
 export * from "./agents.ts";
 export * from "./events.ts";
+export * from "./files.ts";
 export * from "./live.ts";
 export * from "./merges.ts";
 export * from "./people.ts";

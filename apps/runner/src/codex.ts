@@ -1,5 +1,6 @@
 import { createAcpAdapter } from "./acp.ts";
 import type { AgentAdapter } from "./agent.ts";
+import { FILES } from "./files.ts";
 import type { Sandbox } from "./sandbox.ts";
 
 /** Starts Codex in a sandbox. The image installs it; it is not a dependency of this repository. */
@@ -10,7 +11,7 @@ export function startCodex(
   const settings = `
 model = ${text(model)}
 model_provider = "buildmoot"
-developer_instructions = ${text(`${rules}\n\n${REPOSITORY_RULES}`)}
+developer_instructions = ${text(cwd === FILES ? rules : `${rules}\n\n${REPOSITORY_RULES}`)}
 approval_policy = "never"
 sandbox_mode = "danger-full-access" # Buildmoot's own sandbox is around it
 web_search = "disabled" # OpenAI would do that outside the sandbox

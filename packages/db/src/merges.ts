@@ -19,6 +19,7 @@ const SYSTEM: Actor = { type: "system", id: "buildmoot" };
 export interface Work {
   taskId: string;
   projectId: string | null;
+  withoutRepository: boolean;
   /** What its agent was asked to do. */
   task: string;
   title: string;
@@ -41,7 +42,7 @@ export async function findWork(
   const { rows } = await client.query<
     Work & { status: string; combined: boolean; isNewest: boolean }
   >(
-    `SELECT r.task_id AS "taskId", r.project_id AS "projectId", r.task, t.title,
+    `SELECT r.task_id AS "taskId", r.project_id AS "projectId", r.without_repository AS "withoutRepository", r.task, t.title,
        coalesce(t.agent_id, r.agent_id) AS "agentId", r.agent_id AS "doneBy", r.provider, r.status, r.combined,
        EXISTS (SELECT FROM run_changes WHERE run_id = r.id AND length(patch) > 0) AS "hasChanges",
        NOT EXISTS (SELECT FROM run n WHERE n.task_id = r.task_id AND n.request_seq > r.request_seq) AS "isNewest",
@@ -179,6 +180,7 @@ export function reviseWork(
     return addRun(context, request, {
       ...{ projectId: work.projectId, taskId: work.taskId, task: work.task },
       ...{ agentId: work.agentId, retryOf: null, feedback },
+      withoutRepository: work.withoutRepository,
       findings: findingIds,
     });
   });
@@ -374,6 +376,7 @@ async function end(
       {
         ...{ projectId: work.projectId, taskId: work.taskId, task: work.task },
         ...{ agentId: work.agentId, retryOf: null, causedBy: seq },
+        withoutRepository: work.withoutRepository,
         because: result.result,
       },
     ).catch((error: unknown) => {

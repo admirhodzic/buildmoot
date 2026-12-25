@@ -38,6 +38,7 @@ interface Task extends TaskFields {
   /** Who wants it to start as soon as it can. */
   startRequestedBy: string | null;
   startProjectId: string | null;
+  startWithoutRepository: boolean;
 }
 /** Tasks that wait for this one can start. */
 const isFinished = (task: Task) => task.status === "done" && task.isCombined;
@@ -53,6 +54,7 @@ async function readTasks(
     `SELECT task.id, version, title, description, checks, responsible_id AS responsible, agent_id AS "agentId",
        waits_for AS "waitsFor", files, changed_by AS "changedBy", approved_version AS "approvedVersion",
        start_requested_by AS "startRequestedBy", start_project_id AS "startProjectId",
+       start_without_repository AS "startWithoutRepository",
        newest.status, newest.combined AS "isCombined", CASE WHEN NOT EXISTS (
          SELECT FROM event e WHERE e.session_id = task.session_id AND e.seq > newest.request_seq
            AND e.type = 'task.changed' AND e.payload->>'taskId' = task.id::text) THEN newest.id END AS "lastTry"
@@ -292,7 +294,7 @@ export function startTask(
   request: Request,
   taskId: string,
   version: number,
-  projectId: string,
+  projectId: string | null,
 ): Promise<Started> {
   const input = { taskId, version, projectId };
   const command = { ...request, name: "startTask", input };
@@ -307,7 +309,7 @@ export function startTasks(
   pool: Pool,
   request: Request,
   seen: SeenTask[],
-  projectId: string,
+  projectId: string | null,
 ): Promise<{ tasks: Started[] }> {
   const input = { tasks: seen, projectId };
   const command = { ...request, name: "startTasks", input };
@@ -327,7 +329,7 @@ async function begin(
   context: CommandContext,
   request: Request,
   { task, tasks }: { task: Task; tasks: Task[] },
-  projectId: string,
+  projectId: string | null,
 ): Promise<Started> {
   const { client, append } = context;
   if (isFinished(task)) throw new TaskProblem("This task is already done.");
@@ -343,13 +345,17 @@ async function begin(
     throw new TaskProblem("Choose an agent for this task first.");
   if (isReady(task, tasks)) {
     await forgetStart(client, task.id);
-    return addRun(context, request, newRun(task, projectId));
+    return addRun(
+      context,
+      request,
+      newRun(task, projectId, projectId === null),
+    );
   }
   if (task.startRequestedBy) return { runId: null }; // someone else was faster
   const { rowCount } = await client.query(
-    `UPDATE task SET start_requested_by = $2, start_project_id = p.id
-     FROM session s JOIN project p USING (workspace_id)
-     WHERE task.id = $1 AND s.id = task.session_id AND p.id = $3`,
+    `UPDATE task SET start_requested_by = $2, start_project_id = p.id, start_without_repository = $3::uuid IS NULL
+     FROM session s LEFT JOIN project p ON p.workspace_id = s.workspace_id AND p.id = $3
+     WHERE task.id = $1 AND s.id = task.session_id AND ($3::uuid IS NULL OR p.id IS NOT NULL)`,
     [task.id, personOf(request.actor), projectId],
   );
   if (!rowCount) throw new ProjectNotFound();
@@ -359,13 +365,22 @@ async function begin(
 const isReady = (task: Task, tasks: Task[]) =>
   tasks.every((t) => !task.waitsFor.includes(t.id) || isFinished(t));
 // As a retry, it also gets what people told the agent before.
-const newRun = (task: Task, projectId: string | null) => ({
-  ...{ projectId, agentId: task.agentId, retryOf: task.lastTry },
+const newRun = (
+  task: Task,
+  projectId: string | null,
+  withoutRepository: boolean,
+) => ({
+  ...{
+    projectId,
+    withoutRepository,
+    agentId: task.agentId,
+    retryOf: task.lastTry,
+  },
   ...{ taskId: task.id, task: textOf(task) },
 });
 const forgetStart = (client: Transaction, taskId: string) =>
   client.query(
-    "UPDATE task SET start_requested_by = NULL, start_project_id = NULL WHERE id = $1",
+    "UPDATE task SET start_requested_by = NULL, start_project_id = NULL, start_without_repository = false WHERE id = $1",
     [taskId],
   );
 
@@ -413,6 +428,7 @@ export async function startWaiting(
   const tasks = await readTasks(client, sessionId);
   for (const task of tasks) {
     const { id: taskId, startRequestedBy: id, startProjectId } = task;
+    const isFree = task.startWithoutRepository;
     if (!id || !task.agentId || task.approvedVersion !== task.version) continue;
     if (!isReady(task, tasks)) continue;
     await forgetStart(client, taskId);
@@ -426,7 +442,7 @@ export async function startWaiting(
       problem = "Whoever wanted to start it is not in the workspace any more.";
     else
       try {
-        const run = { ...newRun(task, startProjectId), causedBy };
+        const run = { ...newRun(task, startProjectId, isFree), causedBy };
         await addRun(context, { sessionId, actor }, run);
       } catch (error) {
         // Both are found out before anything is written.

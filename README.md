@@ -17,6 +17,8 @@ Buildmoot is a web app where a software team and its AI coding agents work in th
 
 Small requests can skip the plan: mention `@Claude` or `@Codex` and say what you need.
 
+A session does not need a repository. Without one, agents write documents and other files that people read, edit and download in Buildmoot.
+
 ## What works today
 
 **Working together**
@@ -24,6 +26,9 @@ Small requests can skip the plan: mention `@Claude` or `@Codex` and say what you
 - **Shared sessions:** everyone sees the same messages, agent work and results live, and who is present. A page that lost its connection catches up without missing anything.
 - **No private agent chats:** every message to an agent, and every answer, is visible to the whole session.
 - **Just chat:** open a session to talk, without a repository or an agent, and mention an agent when you want one.
+- **Documents without a repository:** agents write reports, plans, web pages or Office files. Everyone can read, comment on and download them, and go back to earlier versions.
+- **Writing together:** several people can type in the same text at once and see each other's cursors, also while an agent changes it.
+- **Attached files:** add files to a session or a message with the button, by pasting, or by dropping them on the page. Agents get them too.
 - **Members by invitation:** people sign in with GitHub. Owners manage members, repositories, keys and limits.
 - **Light and dark themes**, and a layout for phones.
 
@@ -104,7 +109,7 @@ You need Node.js 22.12 or newer, Git and Docker. Use Docker Engine 23.0.11, 25.0
    ```
 
 4. Start Buildmoot with `npm run dev`, then open http://localhost:5173.
-5. Under **Settings**, connect a repository and add an Anthropic or OpenAI key. Then start a session.
+5. Under **Settings**, add an Anthropic or OpenAI key. To work on code, also connect a repository. Then start a session.
 
 Agents use your provider keys, so their work costs money. `npm run db:down` stops the database and keeps its data.
 

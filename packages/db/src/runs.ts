@@ -3,6 +3,7 @@ import {
   type ChangeCount,
   type Actor,
   type EventPayloads,
+  type FileRef,
   type CodeState,
   type Finding,
   type Plan,
@@ -15,6 +16,7 @@ import {
   type CommandContext,
   type Request,
 } from "./events.ts";
+import { checkFiles, saveMade, type MadeFile } from "./files.ts";
 import { transaction, type Pool, type Transaction } from "./index.ts";
 import { ProjectNotFound, type CheckoutJob } from "./projects.ts";
 import { findWork, withdrawApprovals } from "./merges.ts";
@@ -54,6 +56,8 @@ const SYSTEM: Actor = { type: "system", id: "buildmoot" };
 
 interface NewRun {
   projectId: string | null;
+  /** People want none. Otherwise a missing project means that it was disconnected. */
+  withoutRepository: boolean;
   task: string;
   /** Null for the workspace's first agent. */
   agentId: string | null;
@@ -67,6 +71,8 @@ interface NewRun {
   feedback?: string;
   findings?: string[];
   because?: "conflict" | "checks";
+  /** What came with the request. */
+  files?: FileRef[] | null;
   /** The event that led to it. */
   causedBy?: number;
 }
@@ -78,6 +84,8 @@ export async function addRun(
 ): Promise<{ runId: string }> {
   const { client, append } = context;
   const { isPlan = false, reviews = null, findings, because } = rest;
+  const { withoutRepository, files } = rest;
+  if (!projectId && !withoutRepository) throw new ProjectNotFound();
   const { rows: before } = await client.query<{
     active: boolean;
     approved: boolean;
@@ -88,7 +96,7 @@ export async function addRun(
          AND (task_id = $2 OR reviews = $4 OR $3 AND task_id IS NULL AND reviews IS NULL)) AS active,
        EXISTS (SELECT FROM merge m JOIN run r ON r.id = m.run_id
          WHERE r.task_id = $2 AND m.status IN ('queued', 'running')) AS approved,
-       (SELECT CASE WHEN NOT combined AND commit_sha IS NOT NULL THEN id END FROM run
+       (SELECT CASE WHEN NOT combined AND (commit_sha IS NOT NULL OR without_repository) THEN id END FROM run
          WHERE task_id = $2 AND status = 'done' ORDER BY request_seq DESC LIMIT 1) AS revises,
        (SELECT feedback FROM run WHERE id = $5) AS feedback`,
     [sessionId, rest.taskId, isPlan, reviews, retryOf],
@@ -102,7 +110,7 @@ export async function addRun(
   const feedback = rest.feedback ?? before[0]!.feedback;
   const { rows } = await client.query<{
     id: string;
-    full_name: string;
+    full_name: string | null;
     limit: number;
     agent_id: string;
     name: string;
@@ -112,9 +120,9 @@ export async function addRun(
     `SELECT gen_random_uuid() AS id, p.full_name, w.run_limit_micros AS limit,
        a.id AS agent_id, a.name, a.provider,
        EXISTS (SELECT FROM provider_key k WHERE k.workspace_id = w.id AND k.provider = a.provider) AS has_key
-     FROM project p JOIN session s USING (workspace_id) JOIN workspace w ON w.id = workspace_id
-       JOIN agent a USING (workspace_id)
-     WHERE p.id = $1 AND s.id = $2 AND ($3::uuid IS NULL OR a.id = $3)
+     FROM session s JOIN workspace w ON w.id = s.workspace_id JOIN agent a ON a.workspace_id = w.id
+       LEFT JOIN project p ON p.id = $1 AND p.workspace_id = w.id
+     WHERE ($1::uuid IS NULL OR p.id IS NOT NULL) AND s.id = $2 AND ($3::uuid IS NULL OR a.id = $3)
      ORDER BY a.created_at, a.id LIMIT 1`,
     [projectId, sessionId, agentId],
   );
@@ -139,7 +147,8 @@ export async function addRun(
     "run.requested",
     {
       ...{ runId, ...(taskId && { taskId }), ...(isPlan && { plan: true }) },
-      ...{ repository, task, agent, retryOf, limit },
+      ...{ ...(repository && { repository }), task, agent, retryOf, limit },
+      ...(files?.length && { files }),
       ...{ ...(revises && { revises }), ...(feedback && { feedback }) },
       ...{ ...(findings?.length && { findings }), ...(because && { because }) },
       ...(reviews && { reviews }),
@@ -149,8 +158,8 @@ export async function addRun(
   );
   await client.query(
     `INSERT INTO run (id, session_id, project_id, task, retry_of, request_seq, limit_micros,
-       agent_id, agent_name, agent_kind, provider, model, instructions, task_id, revises, feedback, reviews)
-     SELECT $1, $2, $3, $4, $5, $6, $7, id, name, kind, provider, model, instructions, $9, $10, $11, $12
+       agent_id, agent_name, agent_kind, provider, model, instructions, task_id, revises, feedback, reviews, without_repository)
+     SELECT $1, $2, $3, $4, $5, $6, $7, id, name, kind, provider, model, instructions, $9, $10, $11, $12, $13
      FROM agent WHERE id = $8`,
     [
       runId,
@@ -162,38 +171,49 @@ export async function addRun(
       limit,
       agent.id,
       taskId,
-      ...[revises, feedback && clean(feedback), reviews],
+      ...[revises, feedback && clean(feedback), reviews, withoutRepository],
     ],
   );
   return { runId };
 }
 
-/** Asks an agent to do a task on a project of the session's workspace. Without `agentId`, its first agent. */
+/**
+ * Asks an agent to do a task on a project of the session's workspace, or only on the session's files if
+ * `projectId` is null. Without `agentId`, its first agent does it.
+ */
 export function startRun(
   pool: Pool,
   request: Request,
-  projectId: string,
+  projectId: string | null,
   task: string,
   agentId: string | null = null,
+  files: FileRef[] = [],
 ): Promise<{ runId: string }> {
-  const input = { projectId, task, ...(agentId && { agentId }) };
+  const about = { ...(agentId && { agentId }), ...(files.length && { files }) };
+  const input = { projectId, task, ...about };
   const command = { ...request, name: "startRun", input };
-  const run = { projectId, task, agentId, retryOf: null, taskId: null };
-  return runCommand(pool, command, (context) => addRun(context, request, run));
+  const run = { projectId, task, agentId, retryOf: null, taskId: null, files };
+  return runCommand(pool, command, async (context) => {
+    await checkFiles(context.client, request.sessionId, files);
+    const withoutRepository = projectId === null;
+    return addRun(context, request, { ...run, withoutRepository });
+  });
 }
 
 /** Asks an agent to draft tasks for the session's goal. `text` is what it should know besides that. */
 export function startPlan(
   pool: Pool,
   request: Request,
-  projectId: string,
+  projectId: string | null,
   agentId: string,
   text: string,
 ): Promise<{ runId: string }> {
   const input = { projectId, agentId, text };
   const command = { ...request, name: "startPlan", input };
   const task = text.trim() || "Draft a plan for the goal of this session.";
-  const run = { projectId, agentId, task, retryOf: null, taskId: null };
+  const withoutRepository = projectId === null;
+  const about = { withoutRepository, retryOf: null, taskId: null };
+  const run = { projectId, agentId, task, ...about };
   return runCommand(pool, command, (context) =>
     addRun(context, request, { ...run, isPlan: true }),
   );
@@ -209,6 +229,8 @@ export function retryRun(
   return runCommand(pool, command, async (context) => {
     const { rows } = await context.client.query<Omit<NewRun, "retryOf">>(
       `SELECT project_id AS "projectId", task, agent_id AS "agentId", task_id AS "taskId", reviews,
+         without_repository AS "withoutRepository",
+         (SELECT payload->'files' FROM event e WHERE e.session_id = r.session_id AND e.seq = r.request_seq) AS files,
          task_id IS NULL AND reviews IS NULL AS "isPlan" FROM run r WHERE id = $1 AND session_id = $2 AND status IN ('stopped', 'failed') AND NOT EXISTS (
          SELECT FROM run n WHERE n.session_id = $2 AND n.task_id IS NOT DISTINCT FROM r.task_id AND n.reviews IS NOT DISTINCT FROM r.reviews
            AND n.request_seq > r.request_seq)`,
@@ -288,8 +310,9 @@ export function sendToRun(
   runId: string,
   text: string,
   urgent: boolean,
+  files: FileRef[] = [],
 ): Promise<{ seq: number }> {
-  const input = { runId, text, urgent };
+  const input = { runId, text, urgent, ...(files.length && { files }) };
   const command = { ...request, name: "sendToRun", input };
   return runCommand(pool, command, async ({ client, append }) => {
     const { rows } = await client.query<{
@@ -303,11 +326,16 @@ export function sendToRun(
     );
     if (!rows[0]) throw new RunNotFound();
     if (!rows[0].open) throw new RunClosed(rows[0].agent_name);
+    await checkFiles(client, request.sessionId, files);
     return { seq: await append("message.posted", input, rows[0].request_seq) };
   });
 }
 
+/** Without a repository, everything about it is null, and the commands are empty. */
 export interface RunJob extends CheckoutJob {
+  withoutRepository: boolean;
+  /** The names of the files that came with the request. */
+  files: string[];
   sessionId: string;
   requestSeq: number;
   task: string;
@@ -349,6 +377,10 @@ export interface Changes extends ChangeCount {
   since?: ChangeCount & { patch: Buffer };
 }
 
+/** What event `e` came with. */
+const FILE_NAMES = `(SELECT coalesce(json_agg(f.name), '[]') FROM jsonb_array_elements(e.payload->'files') x
+  JOIN file f ON f.id::text = x->>'fileId')`;
+
 /** How many runs of a workspace can work at the same time. The others wait for their turn. */
 export const RUNS_PER_WORKSPACE = 3;
 
@@ -368,14 +400,15 @@ async function claim(
   const { rows } = await client.query<RunJob>(
     `UPDATE run r SET status = 'running', runner_id = $1, started_at = now(), base_step = (
        SELECT step_id FROM session_code c WHERE c.session_id = r.session_id AND c.project_id = r.project_id)
-     FROM project p
-     WHERE p.id = r.project_id AND r.id = (
-       SELECT q.id FROM run q JOIN session s ON s.id = q.session_id
-       WHERE q.status = 'queued' AND q.project_id IS NOT NULL AND $2 > (
+     FROM (
+       SELECT q.id, q.project_id FROM run q JOIN session s ON s.id = q.session_id
+       WHERE q.status = 'queued' AND (q.project_id IS NOT NULL OR q.without_repository) AND $2 > (
          SELECT count(*) FROM run b JOIN session bs ON bs.id = b.session_id
          WHERE b.status = 'running' AND bs.workspace_id = s.workspace_id)
-       ORDER BY q.created_at LIMIT 1 FOR UPDATE OF q SKIP LOCKED)
-     RETURNING r.id, r.session_id AS "sessionId", r.request_seq AS "requestSeq", r.task,
+       ORDER BY q.created_at LIMIT 1 FOR UPDATE OF q SKIP LOCKED) next LEFT JOIN project p ON p.id = next.project_id
+     WHERE r.id = next.id
+     RETURNING r.id, r.without_repository AS "withoutRepository",
+       (SELECT ${FILE_NAMES} FROM event e WHERE e.session_id = r.session_id AND e.seq = r.request_seq) AS files, r.session_id AS "sessionId", r.request_seq AS "requestSeq", r.task,
        r.task_id IS NULL AND r.reviews IS NULL AS "isPlan", r.reviews, r.revises, r.feedback,
        (SELECT login FROM event e JOIN person ON person.id::text = e.actor_id
         WHERE e.session_id = r.session_id AND e.seq = r.request_seq) AS owner,
@@ -384,7 +417,7 @@ async function claim(
          'kind', r.agent_kind, 'provider', r.provider, 'model', r.model, 'instructions', r.instructions) AS agent,
        p.github_id::float8 AS "githubId", p.installation_id::float8 AS "installationId",
        p.full_name AS "fullName", p.default_branch AS "defaultBranch",
-       p.setup_command AS "setupCommand", p.check_command AS "checkCommand"`,
+       coalesce(p.setup_command, '') AS "setupCommand", coalesce(p.check_command, '') AS "checkCommand"`,
     [runnerId, RUNS_PER_WORKSPACE],
   );
   return rows[0] ?? null;
@@ -392,7 +425,7 @@ async function claim(
 
 /** Ends runs that nobody is working on any more, so that people can retry them. */
 export async function failAbandonedRuns(pool: Pool): Promise<void> {
-  const abandoned = `(status = 'queued' AND project_id IS NULL OR status = 'running' AND NOT EXISTS (
+  const abandoned = `(status = 'queued' AND project_id IS NULL AND NOT without_repository OR status = 'running' AND NOT EXISTS (
     SELECT FROM runner WHERE runner.id = runner_id AND last_seen_at > now() - interval '1 minute'))`;
   const { rows } = await pool.query<{
     id: string;
@@ -472,7 +505,7 @@ export async function recordProgress(
     if (!mine.rowCount) throw new RunEnded();
     const full = { runId: job.id, ...payload } as EventPayloads[typeof type];
     await append(type, full, job.requestSeq);
-    if ("commit" in full)
+    if ("commit" in full && full.commit)
       await client.query("UPDATE run SET commit_sha = $2 WHERE id = $1", [
         job.id,
         full.commit,
@@ -550,6 +583,8 @@ export async function finishRun(
     plan,
     asks,
     findings,
+    files = [],
+    unsaved = [],
     ...result
   }: RunResult &
     RunCost & {
@@ -559,6 +594,9 @@ export async function finishRun(
       asks?: boolean;
       /** What a reviewer found. */
       findings?: Finding[] | null;
+      /** What it left for the session, and what its runner could not take. */
+      files?: MadeFile[];
+      unsaved?: { name: string; problem: string }[];
     },
 ): Promise<void> {
   await runCommand(pool, agent(job, runnerId, step), async (context) => {
@@ -581,7 +619,10 @@ export async function finishRun(
     const { actor } = agent(job, runnerId, step);
     if (plan)
       await addPlan(context, job.sessionId, actor, job.requestSeq, plan);
+    const failed = await saveMade(context, job, actor, job.requestSeq, files);
+    const lost = [...unsaved, ...failed];
     const made = {
+      ...(lost.length && { unsaved: lost }),
       ...(plan && { tasks: plan.tasks.length }),
       ...(findings && {
         findings: await saveFindings(context, job.id, findings),
@@ -627,6 +668,8 @@ export interface Said {
   status: RunResult["status"] | null;
   /** Whether what that run did is in the code that the reader starts from. */
   isInCode: boolean;
+  /** The names of the files that came with it. */
+  files: string[];
 }
 
 /** The run that this one tries again, the one before that, and so on. */
@@ -644,6 +687,7 @@ export async function readRetriedMessages(
 ): Promise<RunMessage[]> {
   const { rows } = await pool.query<RunMessage>(
     `${RETRIED} SELECT e.seq, e.payload->>'text' AS text, (e.payload->>'urgent')::boolean AS urgent,
+       coalesce(e.payload->'files', '[]') AS files, ${FILE_NAMES} AS names,
        (SELECT login FROM person WHERE id::text = e.actor_id) AS "from"
      FROM event e WHERE e.session_id = $1 AND e.seq < $2 AND e.type = 'message.posted'
        AND e.payload->>'runId' IN (SELECT id::text FROM retried) ORDER BY e.seq`,
@@ -667,7 +711,7 @@ export async function readConversation(
      code AS (
        SELECT run_id AS id FROM step UNION SELECT unnest($6::uuid[])
        UNION SELECT r.revises FROM run r JOIN code ON r.id = code.id)
-     SELECT e.seq, p.login AS "from",
+     SELECT e.seq, p.login AS "from", ${FILE_NAMES} AS files,
        r.agent_name AS agent, coalesce(r.agent_id = $4, false) AS "isReader",
        CASE WHEN e.type = 'run.finished' THEN e.payload->>'status' END AS status,
        coalesce(r.task_id IS NULL OR NOT e.payload ? 'code' OR e.payload->>'code' = 'included'
@@ -700,6 +744,9 @@ export interface RunMessage {
   from: string;
   text: string;
   urgent: boolean;
+  /** What came with it, and the names of that. */
+  files: FileRef[];
+  names: string[];
 }
 const MESSAGES = `FROM event e WHERE e.session_id = $1 AND e.seq > $2 AND e.type = 'message.posted'
   AND e.payload->>'runId' = $3::text`;
@@ -712,6 +759,7 @@ export async function readRunMessages(
 ): Promise<RunMessage[]> {
   const { rows } = await pool.query<RunMessage>(
     `SELECT e.seq, e.payload->>'text' AS text, (e.payload->>'urgent')::boolean AS urgent,
+       coalesce(e.payload->'files', '[]') AS files, ${FILE_NAMES} AS names,
        (SELECT login FROM person WHERE id::text = e.actor_id) AS "from" ${MESSAGES} ORDER BY e.seq`,
     [job.sessionId, after, job.id],
   );

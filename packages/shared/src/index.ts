@@ -1,5 +1,6 @@
 export * from "./agents.ts";
 export * from "./events.ts";
+export * from "./files.ts";
 export * from "./mentions.ts";
 export * from "./people.ts";
 export * from "./projects.ts";

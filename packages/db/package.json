@@ -10,6 +10,8 @@
   },
   "dependencies": {
     "@buildmoot/shared": "0.0.0",
-    "pg": "8.23.1"
+    "diff": "10.0.1",
+    "pg": "8.23.1",
+    "yjs": "13.6.33"
   }
 }

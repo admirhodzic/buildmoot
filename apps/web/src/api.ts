@@ -2,8 +2,10 @@
 const EXPLAINED = new Set([409, 422, 503]);
 
 export class NotFound extends Error {}
+/** The backend gave a reason, and would give it again. */
+export class Explained extends Error {}
 
-/** Calls the backend. Throws a message that can be shown to the person. */
+/** Calls the backend. A file goes as it is. Throws a message that can be shown to the person. */
 export async function api<T = void>(
   method: string,
   path: string,
@@ -11,8 +13,11 @@ export async function api<T = void>(
 ): Promise<T> {
   const r = await fetch(path, {
     method,
-    headers: body && { "content-type": "application/json" },
-    body: body && JSON.stringify(body),
+    headers: body && {
+      "content-type":
+        body instanceof Blob ? "application/octet-stream" : "application/json",
+    },
+    body: body && (body instanceof Blob ? body : JSON.stringify(body)),
   }).catch(() => {
     throw new Error("Buildmoot is not responding. Please try again.");
   });
@@ -24,7 +29,7 @@ export async function api<T = void>(
     !r.ok &&
     EXPLAINED.has(r.status)
   )
-    throw new Error((await r.json()).error);
+    throw new Explained((await r.json()).error);
   if (!r.ok) throw new Error("Something went wrong. Please try again.");
   const text = await r.text();
   return (text ? JSON.parse(text) : undefined) as T;

@@ -2,9 +2,11 @@ import {
   FIRST_AGENT,
   type ChangeCount,
   type EventPayloads,
+  type FileRef,
   type Finding as FoundProblem,
   type SessionEvent,
 } from "@buildmoot/shared";
+import { continues, toFileNote, type FileNote } from "./files.ts";
 
 type Payload<T extends keyof EventPayloads> = EventPayloads[T];
 export type Tool = Payload<"run.tool">;
@@ -38,12 +40,16 @@ export interface Run extends Omit<
   agent: string;
   /** Whether a runner has it. Before that it waits for its turn. */
   isTaken: boolean;
+  /** Whether the agent has begun. */
+  hasStarted: boolean;
   commit?: string;
   stopping: boolean;
   /** The id of the person who stopped it first. */
   stoppedBy?: string;
   /** The newest that is known, also while the agent works. */
   changes?: ChangeCount;
+  /** The versions that the agent made of the session's files. */
+  made: FileRef[];
   /** In millionths of a dollar. */
   cost: number;
   /** Text and tools in the order they first appeared, without the answer. */
@@ -110,6 +116,7 @@ export interface Message {
   by: string;
   at: string;
   text: string;
+  files: FileRef[];
   /** The run whose agent this is for. Without one, it is only for people. */
   run?: Run;
   urgent: boolean;
@@ -153,7 +160,7 @@ export function published(steps: Step[]): {
 }
 
 export interface Conversation {
-  items: (Run | Message | Note)[];
+  items: (Run | Message | Note | FileNote)[];
   runs: Run[];
   /** The session's code in each repository, oldest step first. */
   code: Map<string, Step[]>;
@@ -172,20 +179,37 @@ export function toConversation(events: SessionEvent[]): Conversation {
   /** Something became part of the session's code, so that only this can go to GitHub now. */
   const join = (step: Step) => {
     const { repository } = step.run;
+    if (!repository) return; // it left only files
     const steps = code.get(repository) ?? [];
     for (const { run } of steps) run.canPublish = false;
     step.run.canPublish = Boolean(step.changes?.files);
     code.set(repository, [...steps, step]);
   };
-  for (const { type, payload, seq, actor, createdAt, causedBy } of events) {
+  for (const event of events) {
+    const { type, payload, seq, actor, createdAt, causedBy } = event;
     const about = { seq, by: actor.id, at: createdAt };
     if (type === "message.posted") {
-      const { text, runId, urgent = false } = payload;
+      const { text, runId, urgent = false, files = [] } = payload;
       const run = runId === undefined ? undefined : runs.get(runId);
       const to = { run, urgent, isDelivered: false };
-      const message: Message = { kind: "message", ...about, text, ...to };
+      const message: Message = {
+        ...{ kind: "message", ...about, text, files, ...to },
+      };
       messages.set(seq, message);
       items.push(message);
+      continue;
+    }
+    const fileNote = toFileNote(event);
+    if (fileNote) {
+      const last = items.at(-1);
+      if (last?.kind === "file" && continues(last, fileNote)) {
+        const versions = [last.versions![0], fileNote.versions![1]] as const;
+        items[items.length - 1] = {
+          ...last,
+          at: createdAt,
+          versions: [...versions],
+        };
+      } else items.push(fileNote);
       continue;
     }
     if (type === "run.message_delivered") {
@@ -212,7 +236,7 @@ export function toConversation(events: SessionEvent[]): Conversation {
         ...about,
         ...payload,
         agent: payload.agent?.name ?? FIRST_AGENT.name,
-        isTaken: false,
+        ...{ isTaken: false, hasStarted: false, made: [] },
         stopping: false,
         cost: 0,
         steps: [],
@@ -237,9 +261,14 @@ export function toConversation(events: SessionEvent[]): Conversation {
     if (type === "run.preparing") run.isTaken = true;
     if (type === "run.started") {
       run.isTaken = true;
+      run.hasStarted = true;
       run.commit = payload.commit;
       run.continues = payload.continues ?? run.continues;
       run.conflicts = payload.conflicts ?? [];
+    }
+    if (type === "file.saved") {
+      const { fileId, version } = payload;
+      run.made.push({ fileId, version });
     }
     if (type === "run.stop_requested") {
       run.stopping = true;

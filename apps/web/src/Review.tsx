@@ -1,7 +1,7 @@
 import { useId, useState } from "react";
 import { useSession } from "./context.ts";
 import type { Finding, Run } from "./conversation.ts";
-import { Steps } from "./RunCard.tsx";
+import { Made, Steps } from "./RunCard.tsx";
 import type { Stage, Task } from "./tasks.ts";
 import { CheckOutput } from "./TaskPage.tsx";
 import { AgentText } from "./Text.tsx";
@@ -58,6 +58,7 @@ export function Review({ task, run, stage }: ReviewProps) {
         </p>
       )}
       {run.answer && <AgentText text={run.answer} />}
+      <Made run={run} />
       <Steps run={run} />
 
       {review && (

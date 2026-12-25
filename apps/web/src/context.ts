@@ -1,6 +1,7 @@
 import { createContext, useContext } from "react";
 import type { Agent, Me, Project, SessionDetails } from "@buildmoot/shared";
 import type { Conversation, Run } from "./conversation.ts";
+import type { SessionFile } from "./files.ts";
 import type { View } from "./navigation.ts";
 import type { TaskList } from "./tasks.ts";
 
@@ -12,14 +13,19 @@ export interface SessionContext {
   me: Me;
   conversation: Conversation;
   list: TaskList;
+  /** By their ids, also those that were removed. */
+  files: Map<string, SessionFile>;
   /** The runs on a task, oldest first. */
   runsOf: (taskId: string) => Run[];
   /** The name of a person or an agent. */
   nameOf: (id: string | null | undefined) => string;
   projects: Project[];
-  /** The repository that new work is for. Undefined while a person still has to choose one. */
-  project?: Project;
-  setProject: (id: string) => void;
+  /**
+   * The repository that new work is for. Null if it is only for files, and undefined while a person
+   * still has to choose.
+   */
+  project: Project | null | undefined;
+  setProject: (id: string | null) => void;
   /** Why this agent cannot work now, or null. */
   missingFor: (agent: Agent) => string | null;
   reloadProjects: () => void;
@@ -28,6 +34,8 @@ export interface SessionContext {
    * and shows people why if it did not.
    */
   send: (path: string, body?: object, method?: string) => Promise<boolean>;
+  /** Shows people why something did not work. */
+  fail: (problem: string) => void;
   show: (view: View) => void;
   /** Begins a message to a run. */
   writeTo: (run: Run) => void;

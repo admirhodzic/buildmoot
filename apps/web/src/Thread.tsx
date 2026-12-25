@@ -2,6 +2,8 @@ import { useEffect, useRef } from "react";
 import { withoutMentions } from "@buildmoot/shared";
 import { useSession } from "./context.ts";
 import type { Message, Note, Run } from "./conversation.ts";
+import { FileChips } from "./Files.tsx";
+import type { FileNote } from "./files.ts";
 import { Icon, type IconName } from "./icons.tsx";
 import { follow, sessionPath } from "./navigation.ts";
 import { nameOf } from "./recipient.ts";
@@ -40,12 +42,15 @@ export function Thread({ isShown }: { isShown: boolean }) {
       {items.length === 0 && (
         <p className="empty">
           Nothing has happened yet. Write to people here, or mention an agent to
-          give it a task.
+          give it a task. You can also attach files, or drop them here.
         </p>
       )}
       <ol aria-label="Conversation">
         {items.map((item) => (
-          <li key={item.seq} className={item.kind}>
+          <li
+            key={item.seq}
+            className={item.kind === "file" ? "note" : item.kind}
+          >
             {item.kind === "message" && <Said message={item} />}
             {item.kind === "run" && (
               <>
@@ -54,6 +59,7 @@ export function Thread({ isShown }: { isShown: boolean }) {
               </>
             )}
             {item.kind === "note" && <Noted note={item} />}
+            {item.kind === "file" && <NotedFile note={item} />}
           </li>
         ))}
       </ol>
@@ -72,7 +78,7 @@ const LongGoal = ({ goal }: { goal: string }) =>
 
 function Said({ message }: { message: Message }) {
   const { nameOf: person, list } = useSession();
-  const { by, at, text, run } = message;
+  const { by, at, text, run, files } = message;
   return (
     <article className="said">
       <Avatar name={person(by)} />
@@ -87,6 +93,7 @@ function Said({ message }: { message: Message }) {
           <Time at={at} />
         </p>
         <LongText text={text} />
+        <FileChips files={files} />
         {run && <p className="help">{deliveryOf(message, run)}</p>}
       </div>
     </article>
@@ -161,6 +168,7 @@ function Asked({ run }: { run: Run }) {
           <Time at={at} />
         </p>
         <LongText text={text} />
+        <FileChips files={run.files ?? []} />
       </div>
     </article>
   );
@@ -231,6 +239,27 @@ function Noted({ note }: { note: Note }) {
         : merge?.result === "checks"
           ? "does not pass the checks on the combined code"
           : `was not merged. ${merge?.result === "problem" ? merge.problem : ""}`}
+    </Line>
+  );
+}
+
+/** What a person did with a file. */
+function NotedFile({ note }: { note: FileNote }) {
+  const { nameOf, files, details } = useSession();
+  const { by, at, what, versions, text, fileId } = note;
+  const file = files.get(fileId);
+  if (!file) return null;
+  // One version shows what was different. After several, the file itself says more.
+  const [first, version] = versions ?? [];
+  const view = {
+    ...({ name: "file", id: fileId } as const),
+    ...(version && first === version && { version }),
+  };
+  return (
+    <Line icon={what === "commented on" ? "chat" : "file"} at={at}>
+      {nameOf(by)} {what}{" "}
+      <a {...follow(sessionPath(details.id, view))}>{file.name}</a>
+      {text && `: “${text.length > 200 ? `${text.slice(0, 200)}…` : text}”`}
     </Line>
   );
 }

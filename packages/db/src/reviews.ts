@@ -29,6 +29,7 @@ export async function addReview(
   );
   return addRun(context, request, {
     ...{ projectId, agentId: rows[0]?.id ?? doneBy, taskId: null },
+    withoutRepository: false,
     ...{ task: `Review “${title}”`, retryOf: null, reviews: runId, causedBy },
   });
 }

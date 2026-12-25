@@ -197,7 +197,7 @@ test("nothing is missed when the backend loses its database connection", async (
   await until(() => anas.state().isLoaded, "not loaded");
   await sleep(300);
   const { rowCount } = await pool.query(
-    "SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE query = 'LISTEN session' AND datname = current_database()",
+    "SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE query LIKE 'LISTEN session%' AND datname = current_database()",
   );
   assert.equal(rowCount, 1);
   await post("while nobody listens");

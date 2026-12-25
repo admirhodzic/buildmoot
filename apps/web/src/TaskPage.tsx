@@ -3,7 +3,7 @@ import { Changes } from "./Changes.tsx";
 import { useSession } from "./context.ts";
 import type { Run } from "./conversation.ts";
 import { follow, sessionPath } from "./navigation.ts";
-import { Facts, statusOf, Steps } from "./RunCard.tsx";
+import { Facts, Made, statusOf, Steps } from "./RunCard.tsx";
 import { LABELS, TaskEditor } from "./TaskForm.tsx";
 import {
   clashesOf,
@@ -119,7 +119,7 @@ export function TaskPage({ id }: { id: string }) {
           {index + 1}. {task.title}
         </h2>
         <span role="status">
-          <StagePill stage={stage} />
+          <StagePill stage={stage} isCode={!run || Boolean(run.repository)} />
         </span>
       </header>
       <NextStep {...{ task, stage, runs }} />
@@ -237,9 +237,11 @@ function NextStep({ task, stage, runs }: NextStepProps) {
       <div className="decision" data-tone="good">
         <p>
           <strong>
-            {run?.end?.code === "included" || (merge && !hasChanges(merge))
-              ? "Done. There was nothing to merge."
-              : "This is part of the session’s code."}
+            {run && !run.repository
+              ? "Done."
+              : run?.end?.code === "included" || (merge && !hasChanges(merge))
+                ? "Done. There was nothing to merge."
+                : "This is part of the session’s code."}
           </strong>{" "}
           {result === "joined" && merge?.by && (
             <>
@@ -249,6 +251,7 @@ function NextStep({ task, stage, runs }: NextStepProps) {
           )}
         </p>
         {run?.answer && <AgentText text={run.answer} />}
+        {run && <Made run={run} />}
       </div>
     );
   }
@@ -277,8 +280,9 @@ function NextStep({ task, stage, runs }: NextStepProps) {
         <div className="decision">
           <p>
             {isOpen ? "Once approved, starts" : "Starts"} by itself when{" "}
-            {names || "it can"} {waiting.length > 1 ? "are" : "is"} merged.{" "}
-            {nameOf(task.startBy)} asked for that.
+            {names || "it can"} {waiting.length > 1 ? "are" : "is"}{" "}
+            {project === null ? "done" : "merged"}. {nameOf(task.startBy)} asked
+            for that.
           </p>
           <div className="buttons">
             <Action onClick={() => send(`tasks/${task.id}/cancel-start`)}>
@@ -303,6 +307,7 @@ function NextStep({ task, stage, runs }: NextStepProps) {
               {run.end?.problem}
             </p>
           )}
+          {run && <Made run={run} />}
           {run && <Setback run={run} runs={runs} />}
           {task.startProblem && (
             <p role="alert">
@@ -313,11 +318,11 @@ function NextStep({ task, stage, runs }: NextStepProps) {
             <p>
               {waiting.length
                 ? `Waits for ${names}. You can start it now, and it begins by itself after that.`
-                : `${agent!.name} can start on this in its own copy of ${project?.fullName ?? "the code"}.`}
+                : `${agent!.name} can start on this ${project === null ? "with a copy of the session’s files" : `in its own copy of ${project?.fullName ?? "the code"}`}.`}
             </p>
           )}
           {obstacle && <p>{obstacle}</p>}
-          {!project && projects.length > 0 && (
+          {project === undefined && projects.length > 0 && (
             <ProjectChoice
               projects={projects}
               value={undefined}
@@ -329,11 +334,11 @@ function NextStep({ task, stage, runs }: NextStepProps) {
               <Action
                 icon="play"
                 look="primary"
-                disabled={obstacle !== null || !project}
+                disabled={obstacle !== null || project === undefined}
                 onClick={() =>
                   send(`tasks/${task.id}/start`, {
                     version: task.version,
-                    projectId: project!.id,
+                    projectId: project?.id ?? null,
                   })
                 }
               >
@@ -471,6 +476,7 @@ function EarlierRun({ run }: { run: Run }) {
       <div className="stack">
         {run.end?.problem && <p role="alert">{run.end.problem}</p>}
         {run.answer && <AgentText text={run.answer} />}
+        <Made run={run} />
         <Steps run={run} />
         {merge?.result === "checks" && <CheckOutput output={merge.output} />}
         {run.reviewedBy.some((r) => r.findings.length) && (

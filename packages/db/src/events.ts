@@ -2,10 +2,12 @@ import type {
   Actor,
   EventPayloads,
   EventType,
+  FileRef,
   SessionDetails,
   SessionEvent,
   SessionSummary,
 } from "@buildmoot/shared";
+import { checkFiles } from "./files.ts";
 import { transaction, type Pool, type Transaction } from "./index.ts";
 
 /** The session does not exist, or the person is not in its workspace. Callers cannot tell which. */
@@ -117,23 +119,26 @@ export function createSession(
   request: Request,
   workspaceId: string,
   goal: string,
+  /** Its people want documents or answers, and no code. */
+  withoutRepository = false,
 ): Promise<{ seq: number }> {
   return transaction(pool, async (client) => {
     const { sessionId, actor } = request;
     const { rowCount } = await client.query(
-      `INSERT INTO session (id, workspace_id, goal)
-       SELECT $1, workspace_id, $4 FROM member WHERE person_id = $2 AND workspace_id = $3
+      `INSERT INTO session (id, workspace_id, goal, without_repository)
+       SELECT $1, workspace_id, $4, $5 FROM member WHERE person_id = $2 AND workspace_id = $3
        ON CONFLICT DO NOTHING`,
-      [sessionId, actor.id, workspaceId, clean(goal)],
+      [sessionId, actor.id, workspaceId, clean(goal), withoutRepository],
     );
+    const choice = withoutRepository && { withoutRepository };
     const command = {
       ...request,
       name: "createSession",
-      input: { workspaceId, goal },
+      input: { workspaceId, goal, ...choice },
     };
     return runLocked(client, command, async ({ append }) => {
       if (!rowCount) throw new SessionExists();
-      return { seq: await append("session.created", { goal }) };
+      return { seq: await append("session.created", { goal, ...choice }) };
     });
   });
 }
@@ -142,11 +147,14 @@ export function postMessage(
   pool: Pool,
   request: Request,
   text: string,
+  files: FileRef[] = [],
 ): Promise<{ seq: number }> {
-  const command = { ...request, name: "postMessage", input: { text } };
-  return runCommand(pool, command, async ({ append }) => ({
-    seq: await append("message.posted", { text }),
-  }));
+  const input = { text, ...(files.length && { files }) };
+  const command = { ...request, name: "postMessage", input };
+  return runCommand(pool, command, async ({ client, append }) => {
+    await checkFiles(client, request.sessionId, files);
+    return { seq: await append("message.posted", input) };
+  });
 }
 
 /** The goal of session `s`. A chat begins without one, and then its first message says what it is about. */
@@ -200,7 +208,9 @@ export async function readSession(
        (SELECT json_agg(person_id) FROM member WHERE workspace_id = w.id) AS members,
        (SELECT json_agg(json_build_object('id', a.id, 'name', a.name, 'provider', a.provider) ORDER BY a.created_at, a.id)
         FROM agent a WHERE a.workspace_id = w.id) AS agents,
-       (SELECT project_id FROM run WHERE session_id = s.id ORDER BY request_seq DESC LIMIT 1) AS project_id
+       (SELECT project_id FROM run WHERE session_id = s.id ORDER BY request_seq DESC LIMIT 1) AS project_id,
+       coalesce((SELECT without_repository FROM run WHERE session_id = s.id ORDER BY request_seq DESC LIMIT 1),
+         s.without_repository) AS without_repository
      FROM session s JOIN workspace w ON w.id = s.workspace_id
      JOIN member me ON me.workspace_id = w.id AND me.person_id = $2
      WHERE s.id = $1`,
@@ -217,6 +227,7 @@ export async function readSession(
     members: session.members,
     agents: session.agents,
     projectId: session.project_id,
+    withoutRepository: session.without_repository,
   };
 }
 

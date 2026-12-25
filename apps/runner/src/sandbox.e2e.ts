@@ -26,6 +26,7 @@ import {
 import { openCode } from "./combine.ts";
 import { endCommands } from "./codex.ts";
 import { createDockerSandbox, removeExpiredSandboxes } from "./docker.ts";
+import { collectFiles, FILES, putFiles, type Given } from "./files.ts";
 
 const fake = createFakeGitHub("http://localhost:5173/auth/github/callback");
 const signal = new AbortController().signal;
@@ -243,6 +244,56 @@ describe("sandbox", { concurrency: 2 }, () => {
       );
     } finally {
       await Promise.all([one.sandbox.remove(), two.sandbox.remove()]);
+    }
+  });
+
+  test("files go in and come out exactly, and nothing outside their folder does", async () => {
+    const sandbox = await createDockerSandbox({ allow, signal });
+    try {
+      const given: Given = new Map();
+      const file = (name: string, content: Buffer, version = 1) => ({
+        ...{ fileId: name, version, name, content },
+      });
+      const all = Buffer.from(Array.from({ length: 256 }, (_, i) => i));
+      const large = Buffer.alloc(9 * 1024 * 1024, "ž");
+      const files = [
+        file("a b/Žurnal “1”.bin", all),
+        file("large.txt", large),
+        file("plan.md", Buffer.from("One")),
+      ];
+      const places = await putFiles(sandbox, given, files, "given");
+      assert.deepEqual(
+        places,
+        files.map((f) => f.name),
+      );
+      const none = { files: [], unsaved: [] };
+      assert.deepEqual(await collectFiles(sandbox, given), none);
+
+      const again = [file("plan.md", Buffer.from("Two"), 2)];
+      const second = await putFiles(sandbox, given, again, "message-7");
+      assert.deepEqual(second, ["message-7/plan.md"]);
+      const script = `printf Three > plan.md; cp "a b/Žurnal “1”.bin" new.bin
+        ln -s /etc/passwd link; ln -s /etc folder; mkfifo pipe; echo x > .env
+        mkdir -p node_modules/x out && echo x > node_modules/x/y
+        echo x > out/z; head -c 10485761 /dev/zero > huge`;
+      assert.equal(await sandbox.exec(script, { cwd: FILES }), 0);
+      const { files: made, unsaved } = await collectFiles(sandbox, given);
+      assert.deepEqual(made.map((f) => f.name).sort(), [
+        ...["new.bin", "out/z", "plan.md"],
+      ]);
+      const [bin, , plan] = made.sort((x, y) => (x.name < y.name ? -1 : 1));
+      assert.ok(bin!.content.equals(all));
+      assert.equal(plan!.base!.version, 1);
+      assert.deepEqual(
+        unsaved.map((f) => f.name),
+        ["huge"],
+      );
+      const many = "for i in $(seq 250); do echo $i > n$i.txt; done";
+      await sandbox.exec(many, { cwd: FILES });
+      const some = await collectFiles(sandbox, given);
+      assert.ok(some.files.length <= 200 && some.unsaved.length > 0);
+    } finally {
+      await sandbox.remove();
     }
   });
 

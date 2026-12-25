@@ -1,7 +1,15 @@
 import { useEffect, useRef, useState } from "react";
-import { mentionedAgents, type Agent } from "@buildmoot/shared";
+import { mentionedAgents, type Agent, type FileRef } from "@buildmoot/shared";
+import { messageOf } from "./api.ts";
 import { useSession } from "./context.ts";
 import type { Run } from "./conversation.ts";
+import {
+  FilePicker,
+  pasteInto,
+  PickedFiles,
+  useAttachments,
+  useDrop,
+} from "./Files.tsx";
 import { nameOf, NEW_TASK, recipientOf } from "./recipient.ts";
 import { ProjectChoice } from "./Sessions.tsx";
 import { Action, Avatar } from "./ui.tsx";
@@ -49,28 +57,49 @@ export function Composer({ active: all, address }: ComposerProps) {
       : null;
   };
   const obstacle = agent && obstacleFor(agent);
-  const canSend = text.trim() !== "" && !obstacle;
+  const attached = useAttachments();
+  const hasFiles = attached.picked.length > 0;
+  const canSend = (text.trim() !== "" || hasFiles) && !obstacle;
 
   // What is shown as the recipient decides where this goes. If a run ends or begins at the same
   // moment, the backend refuses it, and the person sees the new recipient before sending again.
   const submit = async (urgent = false) => {
     if (!canSend || busy.current) return;
     busy.current = true;
-    const worked = !agent
-      ? await session.send("messages", { text })
-      : active
-        ? await session.send(`runs/${active.runId}/messages`, { text, urgent })
-        : project &&
-          (await session.send("runs", {
-            ...{ projectId: project.id, agentId: agent.id, task: text },
-          }));
+    setSending(true);
+    const worked = await give(urgent);
     busy.current = false;
+    setSending(false);
     if (!worked) return;
     setText("");
+    attached.clear();
     setPicked(undefined);
   };
+  /** Resolves to whether everything arrived. */
+  const give = async (urgent: boolean) => {
+    if (agent && !active && project === undefined) return false;
+    let files: FileRef[];
+    try {
+      files = await attached.upload(details.id, text.trim() !== "");
+    } catch (error) {
+      session.fail(messageOf(error));
+      return false;
+    }
+    if (!text.trim()) return true; // that these files are here now says enough
+    if (!agent) return session.send("messages", { text, files });
+    if (active)
+      return session.send(`runs/${active.runId}/messages`, {
+        ...{ text, urgent, files },
+      });
+    return session.send("runs", {
+      ...{ projectId: project?.id ?? null, agentId: agent.id },
+      ...{ task: text, files },
+    });
+  };
   const busy = useRef(false);
+  const [isSending, setSending] = useState(false);
   const box = useRef<HTMLTextAreaElement>(null);
+  useDrop(box, ".talk", attached.add);
   const mention = (name: string) => {
     setText(`@${name} ${text}`);
     box.current?.focus();
@@ -102,6 +131,7 @@ export function Composer({ active: all, address }: ComposerProps) {
         placeholder={`Write to people, or mention ${details.agents.map(({ name }) => `@${name}`).join(" or ")} to give a task`}
         value={text}
         onChange={(e) => setText(e.target.value)}
+        onPaste={pasteInto(attached)}
         onKeyDown={(e) => {
           // On a touch screen, Enter begins a new line as people expect there.
           const isSend =
@@ -114,7 +144,9 @@ export function Composer({ active: all, address }: ComposerProps) {
         maxLength={20_000}
         aria-describedby="composer-help"
       />
+      <PickedFiles {...attached} />
       <div className="writer-bar">
+        <FilePicker label="Attach files" look="ghost" onFiles={attached.add} />
         {!agent &&
           details.agents.map(({ id, name }) => (
             <button
@@ -152,17 +184,17 @@ export function Composer({ active: all, address }: ComposerProps) {
             <option value={NEW_TASK}>A new task</option>
           </select>
         )}
-        {agent && recipient.kind === NEW_TASK && projects.length > 1 && (
+        {agent && recipient.kind === NEW_TASK && projects.length > 0 && (
           <ProjectChoice
             projects={projects}
-            value={project?.id}
+            value={project && project.id}
             onChange={session.setProject}
           />
         )}
         <span className="space" />
         {agent && active && (
           <Action
-            disabled={!canSend}
+            disabled={!canSend || isSending}
             title="The agent drops its current step to read this"
             onClick={() => submit(true)}
           >
@@ -171,9 +203,19 @@ export function Composer({ active: all, address }: ComposerProps) {
         )}
         <button
           className="button primary"
-          disabled={!canSend || Boolean(agent && !active && !project)}
+          disabled={
+            !canSend ||
+            isSending ||
+            Boolean(agent && !active && project === undefined)
+          }
         >
-          {agent ? `Send to ${agent.name}` : "Send to people"}
+          {isSending
+            ? "Sending…"
+            : agent
+              ? `Send to ${agent.name}`
+              : text.trim() || !hasFiles
+                ? "Send to people"
+                : "Add to the files"}
         </button>
       </div>
       <p id="composer-help" role="status" className="help">
@@ -181,7 +223,7 @@ export function Composer({ active: all, address }: ComposerProps) {
           ? (obstacle ??
             (active
               ? `Adds to ${nameOf(active, tasks)}. ${agent.name} reads it after its current step.`
-              : `Starts a new task in ${project?.fullName ?? "the repository"}. You will own it.`))
+              : `Starts a new task ${project === null ? "with the session’s files" : `in ${project?.fullName ?? "the repository"}`}. You will own it.`))
           : "No agent acts on this, unless you mention it."}
       </p>
     </form>

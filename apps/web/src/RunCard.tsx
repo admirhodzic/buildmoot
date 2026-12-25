@@ -3,6 +3,7 @@ import { dollars } from "@buildmoot/shared";
 import { Diffstat } from "./Changes.tsx";
 import { useSession } from "./context.ts";
 import { workOf, type Run, type Tool } from "./conversation.ts";
+import { FileChips } from "./Files.tsx";
 import { Icon } from "./icons.tsx";
 import { follow, sessionPath } from "./navigation.ts";
 import { nameOf } from "./recipient.ts";
@@ -19,7 +20,7 @@ import {
 
 /** How a run itself stands, whatever people make of its work. */
 export function statusOf(
-  { end, stopping, commit, isTaken }: Run,
+  { end, stopping, hasStarted, isTaken }: Run,
   isShort = false,
 ): [string, Tone] {
   if (end?.status === "done") return ["Finished", "good"];
@@ -29,7 +30,7 @@ export function statusOf(
   if (!isTaken)
     return [isShort ? "In line" : "Waiting for a free place", "busy"];
   return [
-    commit ? "Working" : isShort ? "Starting" : "Preparing the sandbox",
+    hasStarted ? "Working" : isShort ? "Starting" : "Preparing the sandbox",
     "busy",
   ];
 }
@@ -70,6 +71,7 @@ export function RunCard({ run }: { run: Run }) {
         </p>
         <Steps run={run} />
         {answer && <AgentText text={answer} />}
+        <Made run={run} />
         {end?.problem && (
           <p role="alert" className="text">
             {end.problem}
@@ -139,6 +141,25 @@ export function RunCard({ run }: { run: Run }) {
     </article>
   );
 }
+
+/** The files that an agent left, and those that it could not leave. */
+export const Made = ({ run: { made, end } }: { run: Run }) => (
+  <>
+    <FileChips files={made} />
+    {end?.unsaved && (
+      <div className="note" data-tone="ask">
+        <p>Not everything that the agent made could be saved:</p>
+        <ul className="bullets">
+          {end.unsaved.map(({ name, problem }, i) => (
+            <li key={i}>
+              {name}: {problem}
+            </li>
+          ))}
+        </ul>
+      </div>
+    )}
+  </>
+);
 
 /** What a run cost and how long it took. */
 export const Facts = ({ run: { cost, limit, end } }: { run: Run }) => (

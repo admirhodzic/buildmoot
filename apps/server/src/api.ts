@@ -5,10 +5,15 @@ import {
   MAX_RUN_LIMIT,
   MIN_RUN_LIMIT,
   aKeyOf,
+  lookOf,
+  MAX_FILE,
+  MAX_FILES,
+  MAX_TEXT,
   providerName,
   providerOfKey,
   PROVIDERS,
   type Actor,
+  type FileRef,
   type Me,
   type ProjectSettings,
   type RepositoryChoices,
@@ -16,6 +21,7 @@ import {
   type Spending,
   type SeenTask,
   type TaskFields,
+  typeOf,
 } from "@buildmoot/shared";
 import type { Config } from "./config.ts";
 import { findAccount } from "./github.ts";
@@ -73,6 +79,16 @@ const taskFields = {
   files: { type: "array", maxItems: 200, items: line },
 };
 const version = { type: "integer", minimum: 1, maximum: 2 ** 31 - 1 };
+const fileParams = { type: "object", properties: { id, fileId: id } };
+const fileRefs = {
+  ...{ type: "array", maxItems: MAX_FILES },
+  items: body({ fileId: id, version }),
+};
+/** Some of the fields may be left out. */
+const loose = (properties: object, ...optional: string[]) => ({
+  ...body(properties),
+  required: Object.keys(properties).filter((name) => !optional.includes(name)),
+});
 const actor = (request: FastifyRequest): Actor => ({
   type: "person",
   id: request.me!.id,
@@ -104,6 +120,13 @@ export function addApi(
       if (!request.me) return reply.code(401).send({ error: "Sign in first" });
     });
 
+    // Files, and what people type in them. Each route says how long these can be.
+    api.addContentTypeParser(
+      "application/octet-stream",
+      { parseAs: "buffer" },
+      (_request, content, done) => done(null, content),
+    );
+
     api.get("/api/me", async (request) => request.me);
 
     api.get<{ Params: { id: string } }>(
@@ -114,17 +137,34 @@ export function addApi(
 
     api.post<{
       Params: { id: string };
-      Body: { sessionId: string; key: string; goal: string };
+      Body: {
+        sessionId: string;
+        key: string;
+        goal: string;
+        withoutRepository?: boolean;
+      };
     }>(
       "/api/workspaces/:id/sessions",
-      { schema: { params, body: body({ sessionId: id, key, goal }) } },
+      {
+        schema: {
+          params,
+          body: loose(
+            {
+              ...{ sessionId: id, key, goal },
+              withoutRepository: { type: "boolean" },
+            },
+            "withoutRepository",
+          ),
+        },
+      },
       (request) => {
-        const { sessionId, key, goal } = request.body;
+        const { sessionId, key, goal, withoutRepository } = request.body;
         return db.createSession(
           pool,
           { sessionId, key, actor: actor(request) },
           request.params.id,
           goal,
+          withoutRepository,
         );
       },
     );
@@ -216,35 +256,52 @@ export function addApi(
         }),
     );
 
-    api.post<{ Params: { id: string }; Body: { key: string; text: string } }>(
+    api.post<{
+      Params: { id: string };
+      Body: { key: string; text: string; files?: FileRef[] };
+    }>(
       "/api/sessions/:id/messages",
-      { schema: { params, body: body({ key, text }) } },
+      {
+        schema: {
+          params,
+          body: loose({ key, text, files: fileRefs }, "files"),
+        },
+      },
       (request) => {
-        const { key, text } = request.body;
+        const { key, text, files } = request.body;
         return db.postMessage(
           pool,
           { sessionId: request.params.id, key, actor: actor(request) },
           text,
+          files,
         );
       },
     );
 
     api.post<{
       Params: { id: string; runId: string };
-      Body: { key: string; text: string; urgent: boolean };
+      Body: {
+        key: string;
+        text: string;
+        urgent: boolean;
+        files?: FileRef[];
+      };
     }>(
       "/api/sessions/:id/runs/:runId/messages",
       {
         schema: {
           params: runParams,
-          body: body({ key, text, urgent: { type: "boolean" } }),
+          body: loose(
+            { key, text, urgent: { type: "boolean" }, files: fileRefs },
+            "files",
+          ),
         },
       },
       (request) => {
         const { id, runId } = request.params;
-        const { key, text, urgent } = request.body;
+        const { key, text, urgent, files } = request.body;
         const command = { sessionId: id, key, actor: actor(request) };
-        return db.sendToRun(pool, command, runId, text, urgent);
+        return db.sendToRun(pool, command, runId, text, urgent, files);
       },
     );
 
@@ -448,39 +505,54 @@ export function addApi(
 
     api.post<{
       Params: { id: string };
-      Body: { key: string; projectId: string; task: string; agentId?: string };
+      Body: {
+        key: string;
+        /** Null for work on the session's files only. */
+        projectId: string | null;
+        task: string;
+        agentId?: string;
+        files?: FileRef[];
+      };
     }>(
       "/api/sessions/:id/runs",
       {
         schema: {
           params,
-          body: {
-            ...body({ key, projectId: id, task: text, agentId: id }),
-            required: ["key", "projectId", "task"],
-          },
+          body: loose(
+            {
+              ...{ key, projectId: maybe(id), task: text, agentId: id },
+              files: fileRefs,
+            },
+            ...["agentId", "files"],
+          ),
         },
       },
       (request) => {
-        const { key, projectId, task, agentId } = request.body;
+        const { key, projectId, task, agentId, files } = request.body;
         const command = {
           sessionId: request.params.id,
           key,
           actor: actor(request),
         };
-        return db.startRun(pool, command, projectId, task, agentId);
+        return db.startRun(pool, command, projectId, task, agentId, files);
       },
     );
 
     api.post<{
       Params: { id: string };
-      Body: { key: string; projectId: string; agentId: string; text: string };
+      Body: {
+        key: string;
+        projectId: string | null;
+        agentId: string;
+        text: string;
+      };
     }>(
       "/api/sessions/:id/plan",
       {
         schema: {
           params,
           body: body({
-            ...{ key, projectId: id, agentId: id },
+            ...{ key, projectId: maybe(id), agentId: id },
             text: { type: "string", maxLength: 20_000 },
           }),
         },
@@ -514,13 +586,13 @@ export function addApi(
 
     api.post<{
       Params: { id: string };
-      Body: { key: string; tasks: SeenTask[]; projectId: string };
+      Body: { key: string; tasks: SeenTask[]; projectId: string | null };
     }>(
       "/api/sessions/:id/plan/start",
       {
         schema: {
           params,
-          body: body({ key, tasks: seenTasks, projectId: id }),
+          body: body({ key, tasks: seenTasks, projectId: maybe(id) }),
         },
       },
       (request) => {
@@ -603,13 +675,13 @@ export function addApi(
 
     api.post<{
       Params: { id: string; taskId: string };
-      Body: { key: string; version: number; projectId: string };
+      Body: { key: string; version: number; projectId: string | null };
     }>(
       "/api/sessions/:id/tasks/:taskId/start",
       {
         schema: {
           params: taskParams,
-          body: body({ key, version, projectId: id }),
+          body: body({ key, version, projectId: maybe(id) }),
         },
       },
       (request) => {
@@ -660,6 +732,8 @@ export function addApi(
       },
     );
 
+    addFiles(api);
+
     for (const [action, act] of [
       ["stop", db.stopRun],
       ["retry", db.retryRun],
@@ -689,4 +763,170 @@ export function addApi(
       );
     }
   });
+
+  function addFiles(api: FastifyInstance) {
+    type OneFile = { id: string; fileId: string };
+    const path = "/api/sessions/:id/files";
+    const upload = { bodyLimit: MAX_FILE };
+    // Nothing arrives here for an empty file.
+    const contentOf = (request: FastifyRequest) =>
+      (request.body as Buffer | null | undefined) ?? Buffer.alloc(0);
+
+    api.post<{
+      Params: { id: string };
+      Querystring: { key: string; name: string; attached?: boolean };
+    }>(
+      path,
+      {
+        ...upload,
+        schema: {
+          params,
+          querystring: loose(
+            {
+              ...{
+                key,
+                name: { type: "string", minLength: 1, maxLength: 200 },
+              },
+              attached: { type: "boolean" },
+            },
+            "attached",
+          ),
+        },
+      },
+      (request) => {
+        const { key, name, attached } = request.query;
+        const command = commandOf(request, key);
+        return db.addFile(pool, command, name, contentOf(request), attached);
+      },
+    );
+    api.post<{ Params: OneFile; Querystring: { key: string } }>(
+      `${path}/:fileId/versions`,
+      { ...upload, schema: { params: fileParams, querystring: body({ key }) } },
+      (request) => {
+        const command = commandOf(request, request.query.key);
+        const { fileId } = request.params;
+        return db.replaceFile(pool, command, fileId, contentOf(request));
+      },
+    );
+
+    api.get<{
+      Params: OneFile;
+      Querystring: { version?: number; show?: boolean };
+    }>(
+      `${path}/:fileId/content`,
+      {
+        schema: {
+          params: fileParams,
+          querystring: loose(
+            { version, show: { type: "boolean" } },
+            ...["version", "show"],
+          ),
+        },
+      },
+      async (request, reply) => {
+        const { id, fileId } = request.params;
+        const { version, show } = request.query;
+        const { name, content } = await db.readFile(
+          ...([pool, request.me!.id, id, fileId, version] as const),
+        );
+        const type = show ? typeOf(name) : null;
+        const last = name.split("/").at(-1)!;
+        const attachment = `attachment; filename*=UTF-8''${encodeURIComponent(last).replace(/['()*]/g, (c) => `%${c.charCodeAt(0).toString(16)}`)}`;
+        // Whoever wrote this file must not be able to act for the person who looks at it, or to send
+        // anything anywhere. Browsers do not show a PDF with "sandbox", and keep its scripts apart.
+        const isPdf = lookOf(name, false) === "pdf";
+        return reply
+          .type(type ?? "application/octet-stream")
+          .headers({
+            "content-disposition": type ? "inline" : attachment,
+            "cache-control": version ? "private, max-age=3600" : "no-store",
+            "content-security-policy": `default-src 'none'; img-src data:; style-src 'unsafe-inline'; frame-ancestors 'self'${isPdf ? "" : "; sandbox"}`,
+          })
+          .send(content);
+      },
+    );
+
+    api.get<{ Params: OneFile; Querystring: { after: number } }>(
+      `${path}/:fileId/live`,
+      { websocket: true, schema: { params: fileParams, querystring } },
+      (socket, request) =>
+        live.followFile({
+          ...{ socket, after: request.query.after },
+          sessionId: request.params.id,
+          fileId: request.params.fileId,
+          whoIs: () => whoIs(request),
+        }),
+    );
+    // An update repeats nothing, so it needs no key: sending it twice changes nothing.
+    api.post<{ Params: OneFile }>(
+      `${path}/:fileId/updates`,
+      // It has everything that the person typed since the last one, and removed text takes some room too.
+      { bodyLimit: 4 * MAX_TEXT, schema: { params: fileParams } },
+      async (request, reply) => {
+        const { id, fileId } = request.params;
+        const update = contentOf(request);
+        await db.typeInFile(pool, request.me!.id, id, fileId, update);
+        return reply.code(204).send();
+      },
+    );
+
+    for (const [action, act] of [
+      ["keep", db.keepFile],
+      ["remove", db.removeFile],
+    ] as const)
+      api.post<{ Params: OneFile; Body: { key: string } }>(
+        `${path}/:fileId/${action}`,
+        { schema: { params: fileParams, body: body({ key }) } },
+        (request) => {
+          const command = commandOf(request, request.body.key);
+          return act(pool, command, request.params.fileId);
+        },
+      );
+    api.post<{ Params: OneFile; Body: { key: string; version: number } }>(
+      `${path}/:fileId/restore`,
+      { schema: { params: fileParams, body: body({ key, version }) } },
+      (request) => {
+        const { key, version } = request.body;
+        const command = commandOf(request, key);
+        return db.restoreFile(pool, command, request.params.fileId, version);
+      },
+    );
+    api.post<{
+      Params: OneFile;
+      Body: { key: string; version: number; quote: string; text: string };
+    }>(
+      `${path}/:fileId/comments`,
+      {
+        schema: {
+          params: fileParams,
+          body: body({
+            ...{ key, version, text },
+            quote: { type: "string", maxLength: 2000 },
+          }),
+        },
+      },
+      (request) => {
+        const { key, version, quote, text } = request.body;
+        const file = { fileId: request.params.fileId, version };
+        const command = commandOf(request, key);
+        return db.commentOnFile(pool, command, file, quote, text);
+      },
+    );
+    api.post<{
+      Params: { id: string; commentId: string };
+      Body: { key: string };
+    }>(
+      "/api/sessions/:id/file-comments/:commentId/resolve",
+      {
+        schema: {
+          params: { type: "object", properties: { id, commentId: id } },
+          body: body({ key }),
+        },
+      },
+      (request) => {
+        const command = commandOf(request, request.body.key);
+        return db.resolveComment(pool, command, request.params.commentId);
+      },
+    );
+  }
 }

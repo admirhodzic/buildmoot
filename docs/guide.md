@@ -6,6 +6,7 @@ How each part of Buildmoot works today, and where its limits are. The [readme](.
 - [Repositories](#repositories)
 - [Agents](#agents)
 - [Sessions](#sessions)
+- [Files and documents](#files-and-documents)
 - [Pull requests](#pull-requests)
 - [Tasks](#tasks)
 - [Several tasks at the same time](#several-tasks-at-the-same-time)
@@ -44,7 +45,7 @@ A workspace owner connects repositories under **Settings**. **Choose what Buildm
 
 Every workspace starts with two agents, Claude and Codex. Mention `@Claude` or `@Codex` to choose who does a task. Several can work in a session at the same time, each on its own task. There is no page yet to add or change agents.
 
-Each workspace uses its own keys, one for each provider. Claude needs an [Anthropic API key](https://platform.claude.com/settings/keys). Codex needs an [OpenAI API key](https://platform.openai.com/api-keys). One of the two is enough to start. An owner adds keys under **Settings**, and then anyone in the workspace can describe a feature or a single task under **New session**. **Just chat** opens a session for people to talk in, without a repository or an agent; mention an agent there when you want one. Each session has its own page and address.
+Each workspace uses its own keys, one for each provider. Claude needs an [Anthropic API key](https://platform.claude.com/settings/keys). Codex needs an [OpenAI API key](https://platform.openai.com/api-keys). One of the two is enough to start. An owner adds keys under **Settings**, and then anyone in the workspace can describe a feature, a document or a single task under **New session**. **Just chat** opens a session for people to talk in, without a repository or an agent; mention an agent there when you want one. Each session has its own page and address.
 
 The server first needs a secret to encrypt these keys with. `npm run create-encryption-key` adds one to `.env` as `KEY_ENCRYPTION_KEY`; restart `npm run dev` afterwards. Keep a copy of it apart from database backups. Without it the stored keys cannot be opened, and owners have to add them again.
 
@@ -69,9 +70,27 @@ A session shows the conversation on one side, and its tasks and code on the othe
 - **The code is kept.** When a run ends, everything that differs from the starting commit is saved and offered as a Git patch. `git apply` puts the patch into your own copy of the starting commit.
 - **The next request builds on what was merged.** The agent gets the starting commit plus the session's merged code, and the newest part of the conversation as background.
 - What a stopped or failed run left can be read, but nothing builds on it. If a run is cut off, for example by the 30 minutes or a crash, the changes that were last seen are kept.
-- Not saved: files that Git ignores, and new files that the setup command made.
+- Not saved with the code: files that Git ignores, and new files that the setup command made.
 - Changes over 5 MB cannot be saved, and the run then fails.
 - A session stays on the commit it started from. To work on newer code, start a new session.
+
+## Files and documents
+
+Every session has files that its people and agents share, under **Files**. With a repository they are apart from its code: they are never part of a merge or a pull request.
+
+**No repository** under **New session** starts a session that is only about files. Agents then work in the folder with these files. What they make is there as soon as the run ends, without an approval or a merge.
+
+- **Add files** with the paper clip, by pasting, or by dropping them on the page. Files that come with a message are named in it, and the agent is told to look at them. Every other agent run in the session gets them too.
+- **Every change is a new version.** An agent makes one when its run ends, also if it was stopped or failed. While people type, a version is saved after they leave the text and before an agent takes it. **Save a version now** does it at once. You can compare versions, download them and bring one back.
+- **People write together.** Everyone who has a text open sees what others type, and their cursors. This works for text files up to 500 KB, such as Markdown, HTML or CSV. Word, Excel, PowerPoint and PDF files can only be downloaded and replaced.
+- **People can edit while an agent works.** The agent starts from the text as it was, and its changes are then combined with what people typed meanwhile. If both changed the same words, look at the result.
+- **Comments** can quote a part of the text. **Give comments to an agent** makes a task of all open ones. They stay open until someone resolves them.
+- **Agents that plan or review** can read the files but not change them.
+- **Web pages are shown without their scripts** and without anything from the internet, because an agent or a stranger may have written them. Download a page to see all of it.
+- A file can have 10 MB, and a session 200 files with 100 MB together. A single run can add up to 50 MB. If something that an agent made does not fit, its card says so.
+- **Remove** takes a file out of the session, but its versions stay in the database.
+
+The sandbox has tools for Word, Excel, PowerPoint and PDF files. If you built it before they were added, run `npm run sandbox:build` again.
 
 ## Pull requests
 

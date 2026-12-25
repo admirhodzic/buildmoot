@@ -1,5 +1,5 @@
 import { setTimeout as sleep } from "node:timers/promises";
-import type { PresentPerson } from "@buildmoot/shared";
+import type { Cursor, PresentPerson } from "@buildmoot/shared";
 import pg from "pg";
 import type { Pool } from "./index.ts";
 
@@ -47,13 +47,30 @@ export async function listPresent(
   return rows;
 }
 
+/** Someone typed in a text, or only moved their cursor in it. */
+export interface FileNews {
+  fileId: string;
+  cursor?: Cursor;
+}
+export async function sendCursor(
+  pool: Pool,
+  fileId: string,
+  cursor: Cursor,
+): Promise<void> {
+  await pool.query("SELECT pg_notify('file', $1)", [
+    JSON.stringify({ fileId, cursor }),
+  ]);
+}
+
 /**
- * Calls `wake` with a session's id whenever it has something new, whichever process caused it. After a
- * lost connection it calls `wake` with null, because anything may have happened. Returns a way to stop.
+ * Calls `wake` with a session's id whenever it has something new, whichever process caused it, and
+ * `onFile` with what happened to a text that people edit together. After a lost connection it calls
+ * both with null, because anything may have happened. Returns a way to stop.
  */
 export function watchSessions(
   pool: Pool,
   wake: (sessionId: string | null) => void,
+  onFile: (news: FileNews | null) => void,
   onError: (error: unknown) => void,
 ): () => Promise<void> {
   const over = new AbortController();
@@ -66,7 +83,10 @@ export function watchSessions(
         password: pool.options.password, // the pool hides it from copies
         keepAlive: true,
       });
-      client.on("notification", ({ payload }) => wake(payload ?? null));
+      client.on("notification", ({ channel, payload }) => {
+        if (channel === "file") onFile(JSON.parse(payload!));
+        else wake(payload ?? null);
+      });
       const lost = new Promise<void>((resolve) => {
         client!.on("end", resolve);
         client!.on("error", (error) => {
@@ -76,8 +96,9 @@ export function watchSessions(
       });
       try {
         await client.connect();
-        await client.query("LISTEN session");
+        await client.query("LISTEN session; LISTEN file");
         wake(null);
+        onFile(null);
         await lost;
       } catch (error) {
         if (!over.signal.aborted) onError(error);

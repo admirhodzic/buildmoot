@@ -2,7 +2,14 @@ import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { once } from "node:events";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import path from "node:path";
@@ -73,6 +80,8 @@ async function setup(t: TestContext) {
     scripts: [] as string[],
     /** How long it takes to save the work. */
     saveMs: 0,
+    /** Stands for the folder with the files in the sandbox. */
+    files: path.join(folder, "files"),
     hasStart: true,
     removed: 0,
     key: "",
@@ -84,7 +93,10 @@ async function setup(t: TestContext) {
   };
   const run = async (
     recording: string | object[],
-    changes: Partial<RunContext> = {},
+    {
+      start,
+      ...changes
+    }: Partial<RunContext> & { start?: () => Promise<unknown> } = {},
     retryOf?: string,
     agentId?: string,
     planner?: string,
@@ -94,7 +106,8 @@ async function setup(t: TestContext) {
       file = path.join(folder, `${randomUUID()}.jsonl`);
       writeFileSync(file, recording.map((x) => JSON.stringify(x)).join("\n"));
     }
-    if (retryOf) await db.retryRun(pool, request(), retryOf);
+    if (start) await start();
+    else if (retryOf) await db.retryRun(pool, request(), retryOf);
     else if (planner)
       await db.startPlan(pool, request(), projectId, planner, "");
     else await db.startRun(pool, request(), projectId, "Do it", agentId);
@@ -122,10 +135,23 @@ async function setup(t: TestContext) {
         }),
         { name: "test" }),
         model: { url: "", token: "" },
-        async exec(script, { input, onOutput } = {}) {
+        async exec(script, { args, input, onOutput } = {}) {
           let given = "";
           for await (const part of input ?? []) given += part;
           state.scripts.push(script);
+          if (script.includes("node -e")) {
+            mkdirSync(state.files, { recursive: true });
+            const node = spawn(process.execPath, [
+              "-e",
+              args![0]!,
+              state.files,
+            ]);
+            node.stdout.setEncoding("utf8").on("data", (t) => onOutput?.(t));
+            node.stderr.pipe(process.stderr);
+            node.stdin.end(given);
+            const [code] = await once(node, "close");
+            return state.isAlive ? code : 1;
+          }
           if (script.includes("head -c 1000000")) {
             const next =
               state.plans.length > 1 ? state.plans.shift() : state.plans[0];
@@ -844,4 +870,104 @@ test("a plan that stays wrong is explained, and a stopped one is not used", asyn
     [...["done", undefined]],
   );
   assert.ok(!(await events()).some((e) => e.type === "task.created"));
+});
+
+test("without a repository, an agent gets the files and what it leaves is saved", async (t) => {
+  const { pool, request, state, run, events, result, until } = await setup(t);
+  const { actor, sessionId } = request();
+  const name = "plan.md";
+  const plan = await db.addFile(
+    pool,
+    request(),
+    name,
+    Buffer.from("# Plan\n\nOne.\n\nTwo.\n"),
+    true,
+  );
+  const place = (file: string) => path.join(state.files, file);
+  const { job, over } = await run([say("working"), { wait: true }], {
+    app: null,
+    start: () => db.startRun(pool, request(), null, "Improve it", null, [plan]),
+  });
+  assert.ok(job.withoutRepository);
+  assert.deepEqual(job.files, [name]);
+  await until("run.text");
+  assert.match(readFileSync(place(name), "utf8"), /One/);
+
+  // More files come while it works. One has a name that the agent has used itself.
+  writeFileSync(place("notes.txt"), "mine");
+  const notes = await db.addFile(
+    pool,
+    request(),
+    "notes.txt",
+    Buffer.from("theirs"),
+    true,
+  );
+  await db.sendToRun(pool, request(), job.id, "See this", false, [notes]);
+  await until("run.message_delivered");
+  const added = (await events()).find(
+    (e) => e.type === "message.posted" && e.payload.files,
+  )!;
+  assert.equal(
+    readFileSync(place(`message-${added.seq}/notes.txt`), "utf8"),
+    "theirs",
+  );
+
+  // Both change the plan at the same time.
+  writeFileSync(place(name), "# Plan\n\nOne, by an agent.\n\nTwo.\n");
+  await db.replaceFile(
+    pool,
+    request(),
+    plan.fileId,
+    Buffer.from("# Plan\n\nOne.\n\nTwo, by a person.\n"),
+  );
+  mkdirSync(place("node_modules"));
+  writeFileSync(place("node_modules/x.js"), "x");
+  writeFileSync(place(".hidden"), "x");
+  writeFileSync(place("huge.bin"), Buffer.alloc(10 * 1024 * 1024 + 1));
+  writeFileSync(place("table.xlsx"), Buffer.from([0, 1, 2]));
+  await db.stopRun(pool, request(), job.id);
+  await over;
+  const end = await result();
+  assert.equal(end.status, "stopped");
+  assert.deepEqual(
+    end.unsaved?.map((u) => u.name),
+    ["huge.bin"],
+  );
+  assert.ok(!state.scripts.some((s) => s.includes("git")));
+  const saved = (await events()).flatMap((e) =>
+    e.type === "file.saved" && e.payload.runId === job.id ? [e.payload] : [],
+  );
+  assert.deepEqual(saved.map((s) => s.name).sort(), [
+    "notes 2.txt",
+    name,
+    "table.xlsx",
+  ]);
+  const { content } = await db.readFile(pool, actor.id, sessionId, plan.fileId);
+  assert.equal(
+    String(content),
+    "# Plan\n\nOne, by an agent.\n\nTwo, by a person.\n",
+  );
+});
+
+test("with a repository, an agent gets the files too, and a reviewer cannot change them", async (t) => {
+  const { pool, request, state, run, events } = await setup(t);
+  const add = db.addFile(pool, request(), "spec.md", Buffer.from("Spec"));
+  await add;
+  await (
+    await run([say("done")])
+  ).over;
+  assert.ok(existsSync(path.join(state.files, "spec.md")));
+  writeFileSync(path.join(state.files, "spec.md"), "Changed");
+  state.plans = ['{"tasks": []}'];
+  const agents = await db.readSession(
+    pool,
+    request().actor.id,
+    request().sessionId,
+  );
+  await (
+    await run([say("done")], {}, undefined, undefined, agents!.agents[0]!.id)
+  ).over;
+  const saved = (await events()).filter((e) => e.type === "file.saved");
+  assert.equal(saved.length, 1);
+  assert.ok(state.scripts.some((s) => /^chmod .*\/work\/files \./.test(s)));
 });

@@ -5,6 +5,7 @@ import {
   isStopRequested,
   openKey,
   readConversation,
+  readGiven,
   readJoined,
   readPlanning,
   readRequest,
@@ -16,6 +17,7 @@ import {
   recordChanges,
   recordProgress,
   RunEnded,
+  takeFiles,
   type Changes,
   type Pool,
   type RunJob,
@@ -45,7 +47,14 @@ import {
   type CheckoutContext,
 } from "./checkout.ts";
 import { openCode, type Opened } from "./combine.ts";
-import { RepositoryUnavailable } from "./github.ts";
+import {
+  collectFiles,
+  FILES,
+  putFiles,
+  type Given,
+  type Made,
+} from "./files.ts";
+import { RepositoryUnavailable, type GitHubApp } from "./github.ts";
 import {
   correctionPrompt,
   firstPrompt,
@@ -116,7 +125,10 @@ export async function runAgent(
   let sandbox: Sandbox | undefined;
   /** The agent only looks at the code and writes a file about it. */
   const isReader = job.isPlan || job.reviews !== null;
-  let opened: Opened | undefined;
+  const cwd = job.withoutRepository ? FILES : REPOSITORY;
+  let opened: Opened | undefined; // stays empty without a repository
+  const given: Given = new Map();
+  let made: Made = { files: [], unsaved: [] };
   let plan: Plan | null = null;
   let findings: Finding[] | null = null;
   let answer = ""; // what the agent wrote since it last did something
@@ -165,18 +177,23 @@ export async function runAgent(
     usage = { spent: news.spent, limited: usage.limited || news.limited };
   };
 
-  let given = job.requestSeq; // the last message that the agent has
+  let lastGiven = job.requestSeq; // the last message that the agent has
   let hasTask = false;
   let giving: Promise<void> | null = null;
   /** Gives the agent every message that people sent it since. */
   const giveMessages = () =>
     (giving ??= (async () => {
-      for (const message of await readRunMessages(pool, job, given)) {
+      for (const message of await readRunMessages(pool, job, lastGiven)) {
         if (stopped || usage.limited) return;
-        await agent!.send(messagePrompt(message), {
+        const files = await readGiven(pool, job.sessionId, message.files);
+        const folder = `message-${message.seq}`;
+        const names = files.length
+          ? await putFiles(sandbox!, given, files, folder)
+          : [];
+        await agent!.send(messagePrompt({ ...message, names }), {
           interrupt: message.urgent,
         });
-        given = message.seq;
+        lastGiven = message.seq;
         flush();
         void record({
           type: "run.message_delivered",
@@ -191,7 +208,7 @@ export async function runAgent(
         await giving?.catch(() => {});
         await giveMessages();
         if (agent!.isWorking()) return false;
-        if (await closeRun(pool, runnerId, job, given)) return true;
+        if (await closeRun(pool, runnerId, job, lastGiven)) return true;
       } catch (error) {
         if (error instanceof RunEnded) lost = true;
         if (lost || attempt >= 10) throw error;
@@ -230,6 +247,20 @@ export async function runAgent(
       .finally(() => (looking = null));
   };
 
+  let nextFiles = performance.now() + 20_000;
+  let lookingForFiles: Promise<void> | null = null;
+  /** Remembers the files as they are now, in case the sandbox is gone when the run is cut off. */
+  const lookForFiles = () => {
+    if (lookingForFiles || performance.now() < nextFiles) return;
+    lookingForFiles = collectFiles(sandbox!, given)
+      .then((news) => void (made = news))
+      .catch(() => {}) // what counts is collected at the end
+      .finally(() => {
+        nextFiles = performance.now() + 20_000;
+        lookingForFiles = null;
+      });
+  };
+
   const watching = new AbortController();
   const watch = async () => {
     while (!watching.signal.aborted) {
@@ -245,7 +276,8 @@ export async function runAgent(
           // Not waited for, so that people can always stop. What fails is tried again.
           if (hasTask) {
             void giveMessages().catch(() => {});
-            if (!isReader) lookForChanges();
+            if (!isReader && opened) lookForChanges();
+            if (!isReader) lookForFiles();
           }
           continue;
         }
@@ -263,7 +295,7 @@ export async function runAgent(
 
   const work = async (): Promise<RunResult> => {
     void record({ type: "run.preparing", payload: {} });
-    if (!app)
+    if (!app && !job.withoutRepository)
       throw new Problem(
         "This server has no GitHub App key, so it cannot open repositories.",
       );
@@ -279,48 +311,22 @@ export async function runAgent(
       },
       signal,
     });
-    const newest = await openRepository(sandbox, app, job, signal);
-    const code = job.base
-      ? await readStep(pool, job.base)
-      : { commit: newest, patch: Buffer.alloc(0) };
-    const earlier = job.revises ?? job.reviews;
-    const work = earlier ? await readWork(pool, earlier) : undefined;
-    if (work && !job.base) code.commit = work.commit;
-    opened = await openCode(sandbox, code, work);
-    // A reviewer can also look at work that does not fit the newest code yet.
-    if (job.reviews && opened.conflicts.length)
-      opened = await openCode(
-        ...([
-          sandbox,
-          { commit: work!.commit, patch: work!.base },
-          work,
-        ] as const),
-      );
-    const { commit } = code;
-    if (job.setupCommand.trim()) {
-      let output = "";
-      const code = await sandbox.exec(job.setupCommand, {
-        cwd: REPOSITORY,
-        onOutput: (t) => (output = (output + t).slice(-2000)),
-      });
-      if (code !== 0)
-        throw new Problem(
-          `The setup command failed with exit code ${code}.\n${output}`,
-        );
-      await ignoreLeftovers(sandbox);
-    }
+    const commit = app && !job.withoutRepository && (await openCopy(app));
+    await putFiles(sandbox, given, await takeFiles(pool, job), "given");
     // Shows the agent at once that it should not change this. What it does anyway is never saved.
-    if (isReader) await sandbox.exec("chmod -R a-w .", { cwd: REPOSITORY });
+    if (isReader)
+      await sandbox.exec(`chmod -R a-w ${FILES} ${opened ? "." : ""}`, { cwd });
     signal.throwIfAborted();
+    const conflicts = opened?.conflicts ?? [];
     await record({
       type: "run.started",
       payload: {
-        ...{ commit, continues: job.continues },
-        ...(opened.conflicts.length && { conflicts: opened.conflicts }),
+        ...(commit && { commit, continues: job.continues }),
+        ...(conflicts.length && { conflicts }),
       },
     });
     agent = kind.start(sandbox, {
-      cwd: REPOSITORY,
+      cwd,
       model: job.agent.model ?? kind.model,
       rules: rulesFor(job),
     });
@@ -332,9 +338,9 @@ export async function runAgent(
     );
     if (job.revises)
       task += `\n\n${revisionPrompt(job, {
-        ...{ conflicts: opened.conflicts, report: opened.report },
+        ...{ conflicts, report: opened?.report ?? "" },
         setback: await readSetback(pool, job.revises),
-        joined: opened.conflicts.length
+        joined: conflicts.length
           ? await readJoined(pool, job.base, job.revises)
           : [],
       })}`;
@@ -367,7 +373,7 @@ export async function runAgent(
         },
       };
     let corrections = 0;
-    await untilAborted(agent.start({ cwd: REPOSITORY, task }), signal);
+    await untilAborted(agent.start({ cwd, task }), signal);
     hasTask = true;
     mayHaveChanged = true; // there can be earlier changes already
     const events = agent.events();
@@ -414,6 +420,41 @@ export async function runAgent(
       });
     }
     throw new Error("The agent's events ended without a result");
+  };
+
+  /** Puts the session's code into the sandbox, with the earlier work on it. Returns its first commit. */
+  const openCopy = async (app: GitHubApp): Promise<string> => {
+    const newest = await openRepository(sandbox!, app, job, signal);
+    const code = job.base
+      ? await readStep(pool, job.base)
+      : { commit: newest, patch: Buffer.alloc(0) };
+    const earlier = job.revises ?? job.reviews;
+    const work = earlier ? await readWork(pool, earlier) : undefined;
+    if (work && !job.base) code.commit = work.commit;
+    opened = await openCode(sandbox!, code, work);
+    // A reviewer can also look at work that does not fit the newest code yet.
+    if (job.reviews && opened.conflicts.length)
+      opened = await openCode(
+        ...([
+          sandbox!,
+          { commit: work!.commit, patch: work!.base },
+          work,
+        ] as const),
+      );
+    const { commit } = code;
+    if (job.setupCommand.trim()) {
+      let output = "";
+      const code = await sandbox!.exec(job.setupCommand, {
+        cwd: REPOSITORY,
+        onOutput: (t) => (output = (output + t).slice(-2000)),
+      });
+      if (code !== 0)
+        throw new Problem(
+          `The setup command failed with exit code ${code}.\n${output}`,
+        );
+      await ignoreLeftovers(sandbox!);
+    }
+    return commit;
   };
 
   /** What the agent wrote into this file, or nothing if it is not there. */
@@ -465,13 +506,16 @@ export async function runAgent(
   flush();
   let changes: Changes | null = null;
   hasTask = false; // nothing new is given or looked for from here on
-  if (agent && sandbox && opened && !isReader && !lost && !signal.aborted) {
+  if (agent && sandbox && !isReader && !lost && !signal.aborted) {
     try {
-      await looking;
+      await Promise.all([looking, lookingForFiles]);
       await agent.endCommands?.();
-      changes = await collectChanges(sandbox, opened.base);
-      if (job.revises && result.status === "done")
-        changes.since = await collectChanges(sandbox, opened.tree);
+      made = await collectFiles(sandbox, given);
+      if (opened) {
+        changes = await collectChanges(sandbox, opened.base);
+        if (job.revises && result.status === "done")
+          changes.since = await collectChanges(sandbox, opened.tree);
+      }
     } catch (error) {
       // Work that nobody can get at is not done.
       if (result.status === "done")
@@ -495,7 +539,7 @@ export async function runAgent(
   const asks = ASKS.test(answer);
   await write((n) =>
     finishRun(pool, runnerId, job, n, {
-      ...{ ...result, ...costs, changes, plan, findings },
+      ...{ ...result, ...costs, ...made, changes, plan, findings },
       ...(asks && result.status === "done" && { asks }),
     }),
   );

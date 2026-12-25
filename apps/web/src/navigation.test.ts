@@ -12,7 +12,12 @@ test("every page and part of a session has its own address", () => {
   const id = "0f8fad5b-d9cb-469f-a165-70867728950e";
   const views: View[] = [
     ...[{ name: "conversation" }, { name: "tasks" }, { name: "code" }],
+    { name: "files" },
     { name: "task", id },
+    ...[
+      { name: "file", id },
+      { name: "file", id, version: 12 },
+    ],
   ] as View[];
   for (const view of views) {
     const [path, hash = ""] = sessionPath(id, view).split(/(?=#)/);

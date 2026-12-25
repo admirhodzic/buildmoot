@@ -5,8 +5,10 @@ import { Code } from "./Code.tsx";
 import { Composer } from "./Composer.tsx";
 import { SessionProvider, useSession, type SessionContext } from "./context.ts";
 import { toConversation, type Run } from "./conversation.ts";
+import { Files, OneFile } from "./Files.tsx";
+import { toFiles } from "./files.ts";
 import { Icon } from "./icons.tsx";
-import { followSession, type LiveState } from "./live.ts";
+import { followSession, heedNetwork, type LiveState } from "./live.ts";
 import { follow, go, sessionPath, type View } from "./navigation.ts";
 import { People } from "./People.tsx";
 import {
@@ -63,15 +65,10 @@ function useLiveSession(id: string) {
       onChange: setLive,
       mayRetry: loadDetails,
     });
-    const { disconnect, reconnect, stop } = session;
-    addEventListener("offline", disconnect);
-    addEventListener("online", reconnect);
-    document.addEventListener("visibilitychange", reconnect);
+    const ignoreNetwork = heedNetwork(session);
     return () => {
-      stop();
-      removeEventListener("offline", disconnect);
-      removeEventListener("online", reconnect);
-      document.removeEventListener("visibilitychange", reconnect);
+      ignoreNetwork();
+      session.stop();
     };
   }, [id, loadDetails]);
   return { live, details, problem, isGone, loadDetails };
@@ -136,6 +133,7 @@ function Loaded({ me, view, live, details, onNewName }: LoadedProps) {
   const { events } = live;
   const conversation = useMemo(() => toConversation(events), [events]);
   const list = useMemo(() => toTasks(events), [events]);
+  const files = useMemo(() => toFiles(events), [events]);
   const { active, runs } = conversation;
   const { tasks } = list;
   const isWide = useMedia("(min-width: 70rem)");
@@ -143,19 +141,28 @@ function Loaded({ me, view, live, details, onNewName }: LoadedProps) {
   const [problem, setProblem] = useState("");
   /** A new object each time that someone asks to write to a run. */
   const [address, setAddress] = useState<{ run: Run } | null>(null);
-  const { projects, missingFor, load } = useProjects(details.workspace.id);
-  const [projectId, setProjectId] = useState(
-    () => rememberedProject(id) ?? details.projectId,
+  const { projects, missingFor, load, isLoaded } = useProjects(
+    details.workspace.id,
   );
-  const setProject = (chosen: string) => {
+  const [projectId, setProjectId] = useState(() => {
+    const { projectId, withoutRepository } = details;
+    const known = projectId ?? (withoutRepository ? null : undefined);
+    const chosen = rememberedProject(id);
+    return chosen === undefined ? known : chosen;
+  });
+  const setProject = (chosen: string | null) => {
     rememberProject(id, chosen);
     setProjectId(chosen);
   };
   // With several, people choose. A guess could send agents to work on the wrong one.
-  const project =
-    projects.find((p) => p.id === projectId) ??
-    (projects.length === 1 ? projects[0] : undefined);
-  const first = conversation.items.find((item) => item.kind !== "note");
+  const isOnlyFiles = projectId === null || (isLoaded && !projects.length);
+  const project = isOnlyFiles
+    ? null
+    : (projects.find((p) => p.id === projectId) ??
+      (projects.length === 1 ? projects[0] : undefined));
+  const first = conversation.items.find(
+    (item) => item.kind === "run" || item.kind === "message",
+  );
   const name = nameOfSession(
     details.goal.trim() ||
       (first?.kind === "run" ? first.task : (first?.text ?? "")),
@@ -175,14 +182,18 @@ function Loaded({ me, view, live, details, onNewName }: LoadedProps) {
   const post = useRef(createSender()).current;
   const show = useCallback((next: View) => go(sessionPath(id, next)), [id]);
   const context: SessionContext = {
-    ...{ details, name, me, conversation, list, projects, project, setProject },
+    ...{ details, name, me, conversation, list, files, projects },
+    ...{ project, setProject, fail: setProblem },
     ...{ reloadProjects: load, show },
     missingFor: (agent) =>
       missingFor(agent) ??
-      (projects.length > 0 && !project ? "Choose a repository first." : null),
+      (projects.length > 0 && !project
+        ? "Choose a repository first, or that there is none."
+        : null),
     runsOf: (taskId) => runs.filter((run) => run.taskId === taskId),
     nameOf: (who) =>
       (who && details.people[who]) ||
+      live.present.find((p) => p.id === who)?.login || // has just joined
       details.agents.find((a) => a.id === who)?.name ||
       (who ? "Someone" : "Nobody"),
     send: async (path, body = {}, method = "POST") => {
@@ -213,20 +224,20 @@ function Loaded({ me, view, live, details, onNewName }: LoadedProps) {
     needsPerson(stageOf(task, context.runsOf(task.id).at(-1))),
   ).length;
   // Beside the conversation there is always something to see.
-  const panel: View = view.name === "conversation" ? { name: "tasks" } : view;
+  const start: View = { name: isOnlyFiles ? "files" : "tasks" };
+  const panel = view.name === "conversation" ? start : view;
   const [lastTask, setLastTask] = useState<string>();
   const taskId = panel.name === "task" ? panel.id : lastTask;
   useEffect(() => setLastTask(taskId), [taskId]);
   const shown = isWide ? panel.name : view.name;
   const showsThread = isWide ? !isFull : view.name === "conversation";
-  const tab = (name: "conversation" | "tasks" | "code", label: string) => (
+  const tab = (
+    name: "conversation" | "tasks" | "files" | "code",
+    label: string,
+  ) => (
     <a
       {...follow(sessionPath(id, { name }))}
-      aria-current={
-        shown === name || (shown === "task" && name === "tasks")
-          ? "page"
-          : undefined
-      }
+      aria-current={shown === name || `${shown}s` === name ? "page" : undefined}
     >
       {label}
       {name === "tasks" && waiting > 0 && (
@@ -235,6 +246,13 @@ function Loaded({ me, view, live, details, onNewName }: LoadedProps) {
         </span>
       )}
     </a>
+  );
+  const tabs = (
+    <>
+      {tab("tasks", "Tasks")}
+      {tab("files", "Files")}
+      {(!isOnlyFiles || conversation.code.size > 0) && tab("code", "Code")}
+    </>
   );
   const isOffline = useLasting(!live.isConnected, 2000);
   return (
@@ -260,8 +278,7 @@ function Loaded({ me, view, live, details, onNewName }: LoadedProps) {
         {!isWide && (
           <nav className="tabs" aria-label="Session">
             {tab("conversation", "Conversation")}
-            {tab("tasks", "Tasks")}
-            {tab("code", "Code")}
+            {tabs}
           </nav>
         )}
         {problem && (
@@ -287,13 +304,18 @@ function Loaded({ me, view, live, details, onNewName }: LoadedProps) {
           </section>
           <section
             className="panel"
-            aria-label={shown === "code" ? "Code" : "Tasks"}
+            aria-label={
+              shown === "code"
+                ? "Code"
+                : /^file/.test(shown)
+                  ? "Files"
+                  : "Tasks"
+            }
             hidden={!isWide && view.name === "conversation"}
           >
             {isWide && (
               <nav className="tabs" aria-label="Beside the conversation">
-                {tab("tasks", "Tasks")}
-                {tab("code", "Code")}
+                {tabs}
                 <span className="space" />
                 <Action
                   icon={isFull ? "chat" : "expand"}
@@ -319,6 +341,16 @@ function Loaded({ me, view, live, details, onNewName }: LoadedProps) {
                 hidden={panel.name !== "task"}
               >
                 <TaskPage id={taskId} />
+              </div>
+            )}
+            {panel.name === "files" && (
+              <div className="panel-body">
+                <Files />
+              </div>
+            )}
+            {panel.name === "file" && (
+              <div className="panel-body" key={panel.id}>
+                <OneFile id={panel.id} version={panel.version} />
               </div>
             )}
             {panel.name === "code" && (

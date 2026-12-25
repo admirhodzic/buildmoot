@@ -32,6 +32,7 @@ test("several processes can migrate at once, and each migration runs once", asyn
     "0014_plans.sql",
     "0015_parallel.sql",
     "0016_merges.sql",
+    "0017_files.sql",
   ]);
   assert.deepEqual(await migrate(pool), []);
 });
@@ -86,6 +87,7 @@ test("runs and keys from before there were several agents become Claude's", asyn
     "0014_plans.sql",
     "0015_parallel.sql",
     "0016_merges.sql",
+    "0017_files.sql",
   ]);
   const { rows } = await pool.query(
     `SELECT w.name, r.agent_name, r.agent_kind, r.provider, a.workspace_id = w.id AS own
@@ -146,6 +148,7 @@ test("each earlier request becomes a task, and a retry belongs to the same one",
     "0014_plans.sql",
     "0015_parallel.sql",
     "0016_merges.sql",
+    "0017_files.sql",
   ]);
 
   const { rows } = await pool.query(
@@ -204,7 +207,7 @@ test("code from before people approved work becomes one step for each run", asyn
     INSERT INTO run_changes SELECT id, task::bytea FROM run;
     UPDATE run SET continues = (SELECT id FROM run WHERE task = '1') WHERE task = '2';
     INSERT INTO session_code SELECT session_id, project_id, id FROM run WHERE task = '2'`);
-  assert.deepEqual(await migrate(pool), ["0016_merges.sql"]);
+  assert.deepEqual(await migrate(pool), ["0016_merges.sql", "0017_files.sql"]);
   const { rows } = await pool.query(
     `SELECT r.task, convert_from(s.patch, 'UTF8') AS patch, s.commit_sha, p.task AS previous, c.step_id IS NOT NULL AS newest
      FROM code_step s JOIN run r ON r.id = s.run_id LEFT JOIN code_step b ON b.id = s.previous
