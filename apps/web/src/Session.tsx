@@ -1,17 +1,32 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import {
-  dollars,
-  mentionsClaude,
-  type Me,
-  type SessionDetails,
-} from "@buildmoot/shared";
-import { api, messageOf, NotFound } from "./api.ts";
-import { toConversation, type Message, type Run } from "./conversation.ts";
+import { dollars, type Me, type SessionDetails } from "@buildmoot/shared";
+import { api, createSender, messageOf, NotFound } from "./api.ts";
+import { Code } from "./Code.tsx";
+import { Composer } from "./Composer.tsx";
+import { SessionProvider, useSession, type SessionContext } from "./context.ts";
+import { toConversation, type Run } from "./conversation.ts";
+import { Icon } from "./icons.tsx";
 import { followSession, type LiveState } from "./live.ts";
-import { follow } from "./navigation.ts";
+import { follow, go, sessionPath, type View } from "./navigation.ts";
 import { People } from "./People.tsx";
-import { RunCard } from "./RunCard.tsx";
-import { ProjectChoice, useProjects } from "./Sessions.tsx";
+import {
+  rememberedProject,
+  rememberProject,
+  useProjects,
+} from "./Sessions.tsx";
+import { TaskPage } from "./TaskPage.tsx";
+import { needsPerson, stageOf, toTasks } from "./tasks.ts";
+import { Tasks } from "./Tasks.tsx";
+import { Thread } from "./Thread.tsx";
+import {
+  Action,
+  Avatar,
+  confirmed,
+  nameOfSession,
+  PageHeader,
+  plural,
+  useMedia,
+} from "./ui.tsx";
 
 const NOTHING: LiveState = {
   events: [],
@@ -21,7 +36,7 @@ const NOTHING: LiveState = {
 };
 
 /** Everything about a session, kept up to date while its page is open. */
-function useSession(id: string) {
+function useLiveSession(id: string) {
   const [live, setLive] = useState(NOTHING);
   const [details, setDetails] = useState<SessionDetails | null>(null);
   const [problem, setProblem] = useState("");
@@ -73,312 +88,337 @@ function useLasting(value: boolean, ms: number) {
   return isLasting;
 }
 
-/** Stays at the end while new things arrive, unless the person has scrolled up to read. */
-function useFollowEnd(content: unknown) {
-  const isAtEnd = useRef(true);
-  useEffect(() => {
-    const check = () => {
-      const { scrollHeight } = document.documentElement;
-      isAtEnd.current = innerHeight + scrollY > scrollHeight - 80;
-    };
-    addEventListener("scroll", check, { passive: true });
-    return () => removeEventListener("scroll", check);
-  }, []);
-  useEffect(() => {
-    if (isAtEnd.current) scrollTo(0, document.documentElement.scrollHeight);
-  }, [content]);
+interface SessionProps {
+  id: string;
+  view: View;
+  me: Me;
+  /** Tells the navigation which workspace this session belongs to. */
+  onWorkspace: (id: string) => void;
 }
 
-export function Session({ id, me }: { id: string; me: Me }) {
-  const session = useSession(id);
-  const { live, details, problem: missing, isGone, loadDetails } = session;
-  const [problem, setProblem] = useState("");
-  const { events } = live;
-  const conversation = useMemo(() => toConversation(events), [events]);
-  const isOffline = useLasting(!live.isConnected, 2000);
-  const { items, active, latest, cost } = conversation;
+export function Session({ id, view, me, onWorkspace }: SessionProps) {
+  const session = useLiveSession(id);
+  const { live, details, problem, isGone } = session;
   const isLoaded = live.isLoaded && details !== null && !isGone;
-  useFollowEnd(isLoaded && conversation);
-
-  // Someone new may have joined the conversation, so their name is looked up.
-  const isNew =
-    details &&
-    items.some(
-      (i) =>
-        !(i.by in details.people) ||
-        (i.kind === "run" &&
-          [i.stoppedBy, i.publication?.by].some(
-            (id) => id && !(id in details.people),
-          )),
-    );
+  const workspaceId = details?.workspace.id;
   useEffect(() => {
-    if (isNew) void loadDetails();
-  }, [isNew, loadDetails]);
-
-  const heading = useRef<HTMLHeadingElement>(null);
-  useEffect(() => {
-    if (!isLoaded) return;
-    document.title = `${details.goal.slice(0, 60)} · Buildmoot`;
-    heading.current?.focus({ preventScroll: true });
-    return () => void (document.title = "Buildmoot");
-  }, [isLoaded]);
-
-  const act = async (run: Run, action: "stop" | "retry") => {
-    setProblem("");
-    const body = { key: crypto.randomUUID() };
-    await api(
-      "POST",
-      `/api/sessions/${id}/runs/${run.runId}/${action}`,
-      body,
-    ).catch((error) => setProblem(messageOf(error)));
-  };
-
-  const back = <a {...follow("/")}>All sessions</a>;
-  if (!isLoaded)
+    if (workspaceId) onWorkspace(workspaceId);
+  }, [workspaceId, onWorkspace]);
+  if (isLoaded)
     return (
-      <main className="session">
-        {back}
-        <p role={missing ? "alert" : undefined}>{missing || "Loading…"}</p>
-      </main>
+      <Loaded
+        {...{ me, view, live, details }}
+        onNewName={session.loadDetails}
+      />
     );
   return (
-    <main className="session">
-      <header>
-        <div className="row">
-          {back}
-          <span>{details.workspace.name}</span>
-        </div>
-        <h1 ref={heading} tabIndex={-1} title={details.goal}>
-          {details.goal}
-        </h1>
-        <p className="help">
-          {isOffline ? (
-            <span role="status">
-              Not connected. Trying again… You will then see what you missed.
-            </span>
-          ) : (
-            <>
-              Here now:{" "}
-              {[
-                ...live.present.map((p) =>
-                  p.id === me.id ? `${p.login} (you)` : p.login,
-                ),
-                ...(active ? ["Claude (working)"] : []),
-              ].join(", ")}
-            </>
-          )}
-        </p>
-        <div className="row">
-          <span>Cost so far: {dollars(cost)}</span>
-          {active && (
-            <button
-              className="danger"
-              disabled={active.stopping}
-              onClick={() => void act(active, "stop")}
-            >
-              {active.stopping ? "Stopping…" : "Stop Claude"}
-            </button>
-          )}
-        </div>
-      </header>
-      <details className="people">
-        <summary>People and invitations</summary>
-        <People workspace={details.workspace} isInSession />
-      </details>
-      <ol aria-label="Conversation">
-        {items.map((item) => (
-          <li key={item.seq}>
-            <article>
-              <p className="author">
-                <strong>{details.people[item.by] ?? "Someone"}</strong>
-                {item.kind === "message"
-                  ? item.run
-                    ? " to Claude"
-                    : " to people"
-                  : item.retryOf
-                    ? " asked Claude to try again"
-                    : " asked Claude"}
-                <Time at={item.at} />
-              </p>
-              <p className="text">
-                {item.kind === "run" ? item.task : item.text}
-              </p>
-              {item.kind === "message" && item.run && (
-                <p className="help">{deliveryOf(item, item.run)}</p>
-              )}
-            </article>
-            {item.kind === "run" && (
-              <RunCard
-                sessionId={id}
-                run={item}
-                people={details.people}
-                isLatest={item === latest}
-                pullRequest={conversation.pullRequest}
-                onRetry={
-                  item === latest && item.end && item.end.status !== "done"
-                    ? () => void act(item, "retry")
-                    : undefined
-                }
-              />
-            )}
-          </li>
-        ))}
-      </ol>
+    <main className="content">
+      <PageHeader>
+        <h1>{problem ? "This session cannot be opened" : "Loading…"}</h1>
+      </PageHeader>
       {problem && <p role="alert">{problem}</p>}
-      <Composer details={details} active={active} />
+      {problem && <a {...follow("/")}>All sessions</a>}
     </main>
   );
 }
 
-function deliveryOf({ isDelivered, urgent }: Message, { end }: Run): string {
-  if (isDelivered && urgent) return "Claude stopped its step to read this.";
-  if (isDelivered && !end)
-    return "Claude has this, and reads it after its current step.";
-  if (isDelivered) return "Claude got this while it worked.";
-  return end
-    ? `Claude did not get this, because its run ended first.${end.status === "done" ? "" : " A retry includes it."}`
-    : "Waiting for Claude…";
+interface LoadedProps {
+  me: Me;
+  view: View;
+  live: LiveState;
+  details: SessionDetails;
+  /** Called when someone new appears, whose name is not known yet. */
+  onNewName: () => unknown;
 }
 
-function Time({ at }: { at: string }) {
-  const date = new Date(at);
-  const isToday = date.toDateString() === new Date().toDateString();
+function Loaded({ me, view, live, details, onNewName }: LoadedProps) {
+  const { id } = details;
+  const { events } = live;
+  const conversation = useMemo(() => toConversation(events), [events]);
+  const list = useMemo(() => toTasks(events), [events]);
+  const { active, runs } = conversation;
+  const { tasks } = list;
+  const isWide = useMedia("(min-width: 70rem)");
+  const [isFull, setFull] = useState(false); // the panel takes the conversation's place
+  const [problem, setProblem] = useState("");
+  /** A new object each time that someone asks to write to a run. */
+  const [address, setAddress] = useState<{ run: Run } | null>(null);
+  const { projects, missingFor, load } = useProjects(details.workspace.id);
+  const [projectId, setProjectId] = useState(
+    () => rememberedProject(id) ?? details.projectId,
+  );
+  const setProject = (chosen: string) => {
+    rememberProject(id, chosen);
+    setProjectId(chosen);
+  };
+  // With several, people choose. A guess could send agents to work on the wrong one.
+  const project =
+    projects.find((p) => p.id === projectId) ??
+    (projects.length === 1 ? projects[0] : undefined);
+  const first = conversation.items.find((item) => item.kind !== "note");
+  const name = nameOfSession(
+    details.goal.trim() ||
+      (first?.kind === "run" ? first.task : (first?.text ?? "")),
+  );
+
+  const isKnown = (person: string | null | undefined) =>
+    !person ||
+    person in details.people ||
+    details.agents.some((a) => a.id === person);
+  const isNew =
+    conversation.items.some((i) => !isKnown(i.by)) ||
+    tasks.some((t) => ![t.by, t.responsible, t.approved?.by].every(isKnown));
+  useEffect(() => {
+    if (isNew) void onNewName();
+  }, [isNew]);
+
+  const post = useRef(createSender()).current;
+  const show = useCallback((next: View) => go(sessionPath(id, next)), [id]);
+  const context: SessionContext = {
+    ...{ details, name, me, conversation, list, projects, project, setProject },
+    ...{ reloadProjects: load, show },
+    missingFor: (agent) =>
+      missingFor(agent) ??
+      (projects.length > 0 && !project ? "Choose a repository first." : null),
+    runsOf: (taskId) => runs.filter((run) => run.taskId === taskId),
+    nameOf: (who) =>
+      (who && details.people[who]) ||
+      details.agents.find((a) => a.id === who)?.name ||
+      (who ? "Someone" : "Nobody"),
+    send: async (path, body = {}, method = "POST") => {
+      setProblem("");
+      try {
+        await post(method, `/api/sessions/${id}/${path}`, body);
+        return true;
+      } catch (error) {
+        setProblem(messageOf(error));
+        return false;
+      }
+    },
+    writeTo: (run) => {
+      setFull(false);
+      if (!isWide) show({ name: "conversation" });
+      setAddress({ run });
+    },
+  };
+
+  const heading = useRef<HTMLHeadingElement>(null);
+  useEffect(() => {
+    document.title = `${name.slice(0, 60)} · Buildmoot`;
+    heading.current?.focus({ preventScroll: true });
+    return () => void (document.title = "Buildmoot");
+  }, [name]);
+
+  const waiting = tasks.filter((task) =>
+    needsPerson(stageOf(task, context.runsOf(task.id).at(-1))),
+  ).length;
+  // Beside the conversation there is always something to see.
+  const panel: View = view.name === "conversation" ? { name: "tasks" } : view;
+  const [lastTask, setLastTask] = useState<string>();
+  const taskId = panel.name === "task" ? panel.id : lastTask;
+  useEffect(() => setLastTask(taskId), [taskId]);
+  const shown = isWide ? panel.name : view.name;
+  const showsThread = isWide ? !isFull : view.name === "conversation";
+  const tab = (name: "conversation" | "tasks" | "code", label: string) => (
+    <a
+      {...follow(sessionPath(id, { name }))}
+      aria-current={
+        shown === name || (shown === "task" && name === "tasks")
+          ? "page"
+          : undefined
+      }
+    >
+      {label}
+      {name === "tasks" && waiting > 0 && (
+        <span className="count" title={`${waiting} waiting for a person`}>
+          {waiting}
+        </span>
+      )}
+    </a>
+  );
+  const isOffline = useLasting(!live.isConnected, 2000);
   return (
-    <time dateTime={at} title={date.toLocaleString()}>
-      {date.toLocaleString([], {
-        ...(isToday ? {} : { day: "numeric", month: "short" }),
-        hour: "2-digit",
-        minute: "2-digit",
-      })}
-    </time>
+    <SessionProvider value={context}>
+      <main className="session">
+        <PageHeader>
+          <h1 ref={heading} tabIndex={-1} title={details.goal || name}>
+            {name}
+          </h1>
+          <div className="session-facts">
+            <Present {...{ live, me, details }} />
+            <span className="cost" title="What the models have cost so far">
+              {dollars(conversation.cost)}
+            </span>
+            <StopAll />
+          </div>
+        </PageHeader>
+        {isOffline && (
+          <p role="status" className="offline">
+            Not connected. Trying again… You will then see what you missed.
+          </p>
+        )}
+        {!isWide && (
+          <nav className="tabs" aria-label="Session">
+            {tab("conversation", "Conversation")}
+            {tab("tasks", "Tasks")}
+            {tab("code", "Code")}
+          </nav>
+        )}
+        {problem && (
+          <div role="alert" className="toast">
+            {problem}
+            <Action
+              icon="close"
+              look="ghost"
+              aria-label="Close this message"
+              onClick={() => setProblem("")}
+            />
+          </div>
+        )}
+        <div className={isWide && !isFull ? "split" : "single"}>
+          {/* Stays when it is not shown, so that nothing that someone is writing gets lost. */}
+          <section
+            className="talk"
+            aria-label="Conversation"
+            hidden={!showsThread}
+          >
+            <Thread isShown={showsThread} />
+            <Composer active={active} address={address} />
+          </section>
+          <section
+            className="panel"
+            aria-label={shown === "code" ? "Code" : "Tasks"}
+            hidden={!isWide && view.name === "conversation"}
+          >
+            {isWide && (
+              <nav className="tabs" aria-label="Beside the conversation">
+                {tab("tasks", "Tasks")}
+                {tab("code", "Code")}
+                <span className="space" />
+                <Action
+                  icon={isFull ? "chat" : "expand"}
+                  look="ghost"
+                  aria-label={
+                    isFull ? "Show the conversation" : "Use the whole width"
+                  }
+                  title={
+                    isFull ? "Show the conversation" : "Use the whole width"
+                  }
+                  onClick={() => setFull(!isFull)}
+                />
+              </nav>
+            )}
+            <div className="panel-body" hidden={panel.name !== "tasks"}>
+              <Tasks isPlanning={active.some((run) => run.plan)} />
+            </div>
+            {/* Stays too, for the same reason. */}
+            {taskId && (
+              <div
+                className="panel-body"
+                key={taskId}
+                hidden={panel.name !== "task"}
+              >
+                <TaskPage id={taskId} />
+              </div>
+            )}
+            {panel.name === "code" && (
+              <div className="panel-body">
+                <Code />
+              </div>
+            )}
+          </section>
+        </div>
+      </main>
+    </SessionProvider>
   );
 }
 
-interface ComposerProps {
-  details: SessionDetails;
-  /** The run that is waiting or working. */
-  active: Run | undefined;
+function StopAll() {
+  const { conversation, list, send } = useSession();
+  const { active, runs } = conversation;
+  const scheduled = list.tasks.filter((t) => t.startBy).length;
+  const approved = runs.filter((run) => run.approval).length;
+  if (!active.length && !approved) return null;
+  const isStopping =
+    !approved && active.every((run) => run.stopping) && !scheduled;
+  const stop = async () => {
+    const also = [
+      scheduled > 0 &&
+        `${plural(scheduled, "task")} will not start by themselves any more`,
+      approved > 0 &&
+        `${plural(approved, "approval")} will be taken back, so nothing more is merged`,
+    ].filter(Boolean);
+    const question = {
+      title: `Stop all work in this session?`,
+      text: `${plural(active.length, "run")} will be stopped. ${also.length ? `${also.join(", and ")}. ` : ""}What agents have changed so far is kept.`,
+      action: "Stop everything",
+    };
+    if (active.length + also.length > 1 && !(await confirmed(question))) return;
+    await send("stop");
+  };
+  return (
+    <Action
+      icon="stop"
+      look="danger"
+      disabled={isStopping}
+      onClick={stop}
+      aria-label={isStopping ? "Stopping" : "Stop all work"}
+    >
+      {isStopping ? "Stopping…" : "Stop"}
+    </Action>
+  );
 }
 
-function Composer({ details, active }: ComposerProps) {
-  const { projects, missing, load } = useProjects(details.workspace.id);
-  const [projectId, setProjectId] = useState(details.projectId);
-  const [text, setText] = useState("");
-  const [busy, setBusy] = useState(false);
-  const [problem, setProblem] = useState("");
-  const chosen = projects.find((p) => p.id === projectId) ?? projects[0];
-  const isForClaude = mentionsClaude(text);
-  const problemForClaude = !isForClaude
-    ? null
-    : active
-      ? active.stopping
-        ? "Claude is stopping. You can send this in a moment."
-        : null
-      : missing;
-  const canSend = !busy && text.trim() && !problemForClaude;
-
-  // Kept until it works, so that sending the same thing again has no second effect.
-  const attempt = useRef({ request: "", key: "" });
-  const send = async (path: string, body: object) => {
-    if (!canSend) return;
-    const request = JSON.stringify([path, body]);
-    if (attempt.current.request !== request)
-      attempt.current = { request, key: crypto.randomUUID() };
-    setBusy(true);
-    setProblem("");
-    try {
-      const { key } = attempt.current;
-      await api("POST", `/api/sessions/${details.id}/${path}`, {
-        key,
-        ...body,
-      });
-      attempt.current = { request: "", key: "" };
-      setText("");
-      scrollTo(0, document.documentElement.scrollHeight);
-    } catch (error) {
-      setProblem(messageOf(error));
-    }
-    setBusy(false);
-  };
-
-  // What is shown as the recipient decides where this goes. If a run ends or begins at the same
-  // moment, the backend refuses it, and the person sees the new recipient before sending again.
-  const submit = (urgent: boolean) => {
-    if (!isForClaude) return send("messages", { text });
-    if (active) return send(`runs/${active.runId}/messages`, { text, urgent });
-    if (chosen) return send("runs", { projectId: chosen.id, task: text });
-  };
-  const box = useRef<HTMLTextAreaElement>(null);
-  const mention = () => {
-    setText(`@Claude ${text}`);
-    box.current?.focus();
-  };
-  const owner = active && (details.people[active.by] ?? "someone");
-
+/** Who has the session open, and a way to invite more people. */
+function Present({
+  live,
+  me,
+  details,
+}: {
+  live: LiveState;
+  me: Me;
+  details: SessionDetails;
+}) {
+  const dialog = useRef<HTMLDialogElement>(null);
+  const [isOpen, setOpen] = useState(false);
+  const names = live.present.map((p) =>
+    p.id === me.id ? `${p.login} (you)` : p.login,
+  );
   return (
-    <form
-      className="stack"
-      onFocus={load}
-      onSubmit={(e) => {
-        e.preventDefault();
-        void submit(false);
-      }}
-    >
-      <label>
-        Message
-        <textarea
-          ref={box}
-          value={text}
-          onChange={(e) => setText(e.target.value)}
-          rows={3}
-          maxLength={20_000}
-          aria-describedby="composer-help"
-        />
-      </label>
-      <p id="composer-help" role="status" className="recipient">
-        {isForClaude ? (
-          <>
-            <strong>To Claude.</strong>{" "}
-            {problemForClaude ??
-              (active
-                ? `Adds to the run that ${owner} started. Claude reads it after its current step.`
-                : `Starts a run in ${chosen?.fullName ?? "the repository"}, and you will own it.`)}{" "}
-            Everyone here sees it too.
-          </>
-        ) : (
-          <>
-            <strong>To people.</strong> Claude does not act on this. Mention
-            @Claude to give it work.
-          </>
-        )}
-      </p>
-      {isForClaude && !active && projects.length > 1 && (
-        <ProjectChoice
-          projects={projects}
-          value={chosen?.id}
-          onChange={setProjectId}
-        />
-      )}
-      <div className="buttons">
-        <button disabled={!canSend}>
-          {isForClaude ? "Send to Claude" : "Send to people"}
-        </button>
-        {isForClaude && active && (
-          <button
-            type="button"
-            disabled={!canSend}
-            onClick={() => void submit(true)}
-          >
-            Interrupt and send now
-          </button>
-        )}
-        {!isForClaude && (
-          <button type="button" onClick={mention}>
-            Mention @Claude
-          </button>
-        )}
-      </div>
-      {problem && <p role="alert">{problem}</p>}
-    </form>
+    <>
+      <button
+        className="present"
+        aria-label={`Here now: ${names.join(", ")}. Show people and invitations`}
+        title={`Here now: ${names.join(", ")}`}
+        onClick={() => {
+          setOpen(true);
+          dialog.current?.showModal();
+        }}
+      >
+        {live.present.slice(0, 4).map((p) => (
+          <Avatar key={p.id} name={p.login} />
+        ))}
+        {live.present.length > 4 && <span>+{live.present.length - 4}</span>}
+        <span className="invite">
+          <Icon name="plus" />
+        </span>
+      </button>
+      <dialog
+        ref={dialog}
+        aria-labelledby="people-title"
+        onClose={() => setOpen(false)}
+      >
+        <div className="row">
+          <h2 id="people-title">People in {details.workspace.name}</h2>
+          <Action
+            icon="close"
+            look="ghost"
+            aria-label="Close"
+            onClick={() => dialog.current?.close()}
+          />
+        </div>
+        {isOpen && <People workspace={details.workspace} isInSession />}
+      </dialog>
+    </>
   );
 }

@@ -19,11 +19,12 @@ import {
   ignoreLeftovers,
   openRepository,
   REPOSITORY,
-  restoreWork,
   runCheckout,
   StartNotFound,
   type CheckoutContext,
 } from "./checkout.ts";
+import { openCode } from "./combine.ts";
+import { endCommands } from "./codex.ts";
 import { createDockerSandbox, removeExpiredSandboxes } from "./docker.ts";
 
 const fake = createFakeGitHub("http://localhost:5173/auth/github/callback");
@@ -219,7 +220,11 @@ describe("sandbox", { concurrency: 2 }, () => {
         [8, 6, 1],
       );
       assert.ok(!changes.patch.includes("node modules"));
-      await restoreWork(two.sandbox, { commit: two.commit, ...changes });
+      await openCode(
+        two.sandbox,
+        { commit: two.commit, patch: Buffer.alloc(0) },
+        { commit: two.commit, base: Buffer.alloc(0), patch: changes.patch },
+      );
       const tree = "git add --all; git write-tree";
       assert.equal(await two.sh(tree), await one.sh(tree));
       assert.deepEqual(await collectChanges(two.sandbox, two.commit), changes);
@@ -230,7 +235,7 @@ describe("sandbox", { concurrency: 2 }, () => {
         ChangesTooLarge,
       );
       await assert.rejects(
-        restoreWork(two.sandbox, {
+        openCode(two.sandbox, {
           commit: "0".repeat(40),
           patch: changes.patch,
         }),
@@ -283,12 +288,56 @@ describe("sandbox", { concurrency: 2 }, () => {
     assert.deepEqual(list(), [0, 0]);
   });
 
+  test("what Codex started is ended, wherever it hides, and nothing else is", async () => {
+    const sandbox = await createDockerSandbox({ allow: [], signal });
+    try {
+      const running = async () => {
+        let output = "";
+        await sandbox.exec(
+          `for p in /proc/[0-9]*; do
+             if [ "$(cat $p/comm 2>/dev/null)" = sleep ]; then tr '\\0' ' ' < $p/cmdline; echo; fi
+           done | grep -o '[0-9]\\+' | sort`,
+          { onOutput: (text) => (output += text) },
+        );
+        return output.trim().split("\n");
+      };
+      await sandbox.exec("(sleep 1001 > /dev/null 2>&1 &)"); // from a setup command
+      await sleep(100);
+      // Stands in for Codex by its name. Two of the commands no longer belong to it.
+      const codex = sandbox.start(
+        [
+          ...["sh", "-c"],
+          `cp /bin/bash /tmp/codex
+           cp /bin/bash /tmp/codex-code-mode
+           exec /tmp/codex -c '/tmp/codex-code-mode -c "sleep 1002; true" & (sleep 1003 &); (setsid sleep 1004 &); sh -c "sleep 1005; true"; read x'`,
+        ],
+        { cwd: "/work", env: {} },
+      );
+      for (let i = 0; (await running()).length < 5; i++) {
+        assert.ok(i < 40, String(await running()));
+        await sleep(100);
+      }
+      await endCommands(sandbox);
+      assert.deepEqual(await running(), ["1001"]);
+      let names = "";
+      await sandbox.exec("cat /proc/[0-9]*/comm", {
+        onOutput: (text) => (names += text),
+      });
+      assert.match(names, /^codex$/m); // it can go on
+      codex.input.end();
+      await codex.closed;
+      await endCommands(sandbox); // also when it is gone
+    } finally {
+      await sandbox.remove();
+    }
+  });
+
   test("when a runner is killed, its sandbox loses all access at once", async () => {
     const script = `
       const { createDockerSandbox } = await import(${JSON.stringify(new URL("docker.ts", import.meta.url).href)});
       const signal = new AbortController().signal;
-      const anthropic = { key: "secret-key", url: "https://api.anthropic.com", limit: 1, onUsage() {} };
-      const { name } = await createDockerSandbox({ allow: [], anthropic, signal, lifetimeMs: -1 });
+      const model = { provider: "anthropic", key: "secret-key", url: "https://api.anthropic.com", limit: 1, onUsage() {} };
+      const { name } = await createDockerSandbox({ allow: [], model, signal, lifetimeMs: -1 });
       console.log(name);
       setInterval(() => {}, 1000);`;
     const runner = spawn(process.execPath, [

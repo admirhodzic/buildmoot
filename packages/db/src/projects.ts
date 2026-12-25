@@ -1,4 +1,9 @@
-import type { Checkout, Project, RepositoryChoice } from "@buildmoot/shared";
+import type {
+  Checkout,
+  Project,
+  ProjectSettings,
+  RepositoryChoice,
+} from "@buildmoot/shared";
 import { transaction, type Pool } from "./index.ts";
 
 /** There is no such project or workspace, or the person may not do this to it. Callers cannot tell which. */
@@ -55,7 +60,7 @@ export async function listProjects(
 ): Promise<Project[]> {
   const { rows } = await pool.query<Project>(
     `SELECT p.id, p.full_name AS "fullName", p.default_branch AS "defaultBranch",
-       p.setup_command AS "setupCommand",
+       p.setup_command AS "setupCommand", p.check_command AS "checkCommand", p.auto_review AS "autoReview",
        (SELECT json_build_object('status', c.status, 'commit', c.commit_sha, 'output', c.output, 'problem', c.problem)
         FROM checkout c WHERE c.project_id = p.id ORDER BY c.created_at DESC LIMIT 1) AS checkout
      FROM project p WHERE p.workspace_id = $2 AND ${IS_MEMBER} ORDER BY p.full_name`,
@@ -84,15 +89,22 @@ export async function connectProject(
   if (!rowCount) throw new ProjectNotFound();
 }
 
-export async function setSetupCommand(
+const tidyCommand = (command: string) =>
+  command.replaceAll("\0", "").toWellFormed();
+
+export async function changeProject(
   pool: Pool,
   personId: string,
   projectId: string,
-  command: string,
+  { setupCommand, checkCommand, autoReview }: ProjectSettings,
 ): Promise<void> {
   const { rowCount } = await pool.query(
-    `UPDATE project p SET setup_command = $3 WHERE p.id = $2 AND ${IS_OWNER}`,
-    [personId, projectId, command.replaceAll("\0", "").toWellFormed()],
+    `UPDATE project p SET setup_command = $3, check_command = $4, auto_review = $5
+     WHERE p.id = $2 AND ${IS_OWNER}`,
+    [
+      ...[personId, projectId, tidyCommand(setupCommand)],
+      ...[tidyCommand(checkCommand), autoReview],
+    ],
   );
   if (!rowCount) throw new ProjectNotFound();
 }

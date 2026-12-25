@@ -1,78 +1,122 @@
 import { useEffect, useRef, useState } from "react";
-import type {
-  Project,
-  SessionSummary,
-  Spending,
-  Workspace,
+import {
+  aKeyOf,
+  type Agent,
+  type Project,
+  type SessionSummary,
+  type Spending,
+  type Workspace,
 } from "@buildmoot/shared";
 import { api, messageOf } from "./api.ts";
-import { follow, go, sessionPath } from "./navigation.ts";
+import { Icon } from "./icons.tsx";
+import { follow, go, sessionPath, settingsPath } from "./navigation.ts";
+import { Action, ago, nameOfSession, PageHeader, Pill, plural } from "./ui.tsx";
 
 interface SessionsProps {
   workspace: Workspace;
-  /** Goes up when a repository or the key changes on this page. */
-  changes: number;
+  /** Undefined until they are known. */
+  sessions?: SessionSummary[];
 }
 
-/** A workspace's sessions, and a form that starts a new one. */
-export function Sessions({ workspace, changes }: SessionsProps) {
-  const [sessions, setSessions] = useState<SessionSummary[]>([]);
+/** A form that starts a session, and the workspace's sessions. */
+export function Sessions({ workspace, sessions }: SessionsProps) {
   const path = `/api/workspaces/${workspace.id}/sessions`;
-  useEffect(() => {
-    api<SessionSummary[]>("GET", path).then(setSessions, () => {});
-  }, [path]);
-
   // Kept until it works, so that trying again does not make a second session.
-  const attempt = useRef({ sessionId: "", task: "", projectId: "" });
-  const start = async (projectId: string, task: string) => {
-    const { current: last } = attempt;
-    if (last.task !== task || last.projectId !== projectId)
-      attempt.current = { sessionId: crypto.randomUUID(), task, projectId };
+  const attempt = useRef({ request: "", sessionId: "" });
+  const start: NewSessionProps["onStart"] = async (
+    ...[task, begin, projectId, agentId]
+  ) => {
+    const request = JSON.stringify([task, begin, projectId, agentId]);
+    if (attempt.current.request !== request)
+      attempt.current = { request, sessionId: crypto.randomUUID() };
     const { sessionId } = attempt.current;
     await api("POST", path, { sessionId, key: "create", goal: task });
-    const run = { key: "first-run", projectId, task };
-    await api("POST", `/api/sessions/${sessionId}/runs`, run);
-    go(sessionPath(sessionId));
+    if (projectId) rememberProject(sessionId, projectId);
+    if (begin === "run")
+      await api("POST", `/api/sessions/${sessionId}/runs`, {
+        ...{ key: "first-run", task, projectId, agentId },
+      });
+    go(
+      sessionPath(sessionId, {
+        name: begin === "plan" ? "tasks" : "conversation",
+      }),
+    );
   };
 
   return (
-    <div>
-      <h3>Sessions</h3>
-      <TaskForm workspace={workspace} changes={changes} onStart={start} />
-      <ul>
-        {sessions.map((s) => (
-          <li key={s.id}>
-            <a className="goal" {...follow(sessionPath(s.id))}>
-              {s.goal}
-            </a>
-          </li>
-        ))}
-      </ul>
-    </div>
+    <main className="content">
+      <PageHeader>
+        <h1>New session</h1>
+      </PageHeader>
+      <NewSession workspace={workspace} onStart={start} />
+      <section>
+        <h2>Sessions in {workspace.name}</h2>
+        {sessions?.length === 0 && (
+          <p className="empty">
+            A session is one feature that people and agents build together. Your
+            sessions will be listed here.
+          </p>
+        )}
+        <ul className="rows sessions">
+          {sessions?.map((s) => (
+            <li key={s.id}>
+              <a {...follow(sessionPath(s.id))}>
+                <span className="name">{nameOfSession(s.name)}</span>
+                <span className="facts">
+                  {s.waiting > 0 && (
+                    <Pill tone="ask">{s.waiting} to review</Pill>
+                  )}
+                  {s.active > 0 && (
+                    <Pill tone="busy">{plural(s.active, "run")} at work</Pill>
+                  )}
+                  {s.tasks > 0 && (
+                    <span className="help">
+                      {s.done} of {plural(s.tasks, "task")} merged
+                    </span>
+                  )}
+                  <span className="help when">{ago(s.changedAt)}</span>
+                </span>
+              </a>
+            </li>
+          ))}
+        </ul>
+      </section>
+    </main>
   );
 }
 
-/** What Claude can work on in this workspace, and whether it can work at all. */
-export function useProjects(workspaceId: string, changes = 0) {
+/** What agents can work on in this workspace, and what they still need for that. */
+export function useProjects(workspaceId: string) {
   const [projects, setProjects] = useState<Project[] | null>(null);
-  const [hasKey, setHasKey] = useState(true);
+  const [providers, setProviders] = useState<string[] | null>(null);
   const path = `/api/workspaces/${workspaceId}`;
   const load = () => {
     api<Project[]>("GET", `${path}/projects`).then(setProjects, () => {});
     api<Spending>("GET", `${path}/spending`).then(
-      (spending) => setHasKey(spending.key !== null),
+      ({ keys }) => setProviders(keys.map((k) => k.provider)),
       () => {},
     );
   };
-  useEffect(load, [path, changes]);
-  const missing =
+  useEffect(load, [path]);
+  const missingFor = ({ name, provider }: Agent) =>
     projects?.length === 0
       ? "Connect a repository first."
-      : !hasKey
-        ? "Claude needs an Anthropic key first."
+      : providers && !providers.includes(provider)
+        ? `${name} needs ${aKeyOf(provider)} first.`
         : null;
-  return { projects: projects ?? [], missing, load };
+  return {
+    ...{ projects: projects ?? [], missingFor, load },
+    needsRepository: projects?.length === 0,
+    needsKey: providers?.length === 0,
+  };
 }
+
+/** The repository chosen for a session, in this browser. After the first run the session itself knows it. */
+const projectKey = (sessionId: string) => `buildmoot.project.${sessionId}`;
+export const rememberProject = (sessionId: string, projectId: string) =>
+  localStorage.setItem(projectKey(sessionId), projectId);
+export const rememberedProject = (sessionId: string) =>
+  localStorage.getItem(projectKey(sessionId));
 
 interface ProjectChoiceProps {
   projects: Project[];
@@ -80,69 +124,175 @@ interface ProjectChoiceProps {
   onChange: (id: string) => void;
 }
 
-export function ProjectChoice({
+export const ProjectChoice = ({
   projects,
   value,
   onChange,
-}: ProjectChoiceProps) {
-  return (
-    <label>
-      Repository
-      <select value={value ?? ""} onChange={(e) => onChange(e.target.value)}>
-        {projects.map((p) => (
-          <option key={p.id} value={p.id}>
-            {p.fullName}
-          </option>
-        ))}
-      </select>
-    </label>
-  );
+}: ProjectChoiceProps) => (
+  <select
+    aria-label="Repository"
+    value={value ?? ""}
+    onChange={(e) => onChange(e.target.value)}
+  >
+    {!value && (
+      <option value="" disabled>
+        Choose a repository…
+      </option>
+    )}
+    {projects.map((p) => (
+      <option key={p.id} value={p.id}>
+        {p.fullName}
+      </option>
+    ))}
+  </select>
+);
+
+interface NewSessionProps {
+  workspace: Workspace;
+  /** Only a "run" gives an agent work at once. A "chat" can do without a task and a repository. */
+  onStart: (
+    task: string,
+    begin: "run" | "plan" | "chat",
+    projectId?: string,
+    agentId?: string,
+  ) => Promise<void>;
 }
 
-interface TaskFormProps extends SessionsProps {
-  onStart: (projectId: string, task: string) => Promise<void>;
-}
-
-function TaskForm({ workspace, changes, onStart }: TaskFormProps) {
-  const { projects, missing, load } = useProjects(workspace.id, changes);
+function NewSession({ workspace, onStart }: NewSessionProps) {
+  const { projects, missingFor, load, ...needs } = useProjects(workspace.id);
+  const [agents, setAgents] = useState<Agent[]>([]);
+  const [agentId, setAgentId] = useState("");
+  useEffect(() => {
+    const path = `/api/workspaces/${workspace.id}/agents`;
+    api<Agent[]>("GET", path).then(setAgents, () => {});
+  }, [workspace.id]);
+  const agent =
+    agents.find((a) => a.id === agentId) ??
+    agents.find((a) => !missingFor(a)) ?? // one that can start right away
+    agents[0];
+  const missing = agent && missingFor(agent);
   const [projectId, setProjectId] = useState("");
   const [task, setTask] = useState("");
   const [busy, setBusy] = useState(false);
   const [problem, setProblem] = useState("");
   const chosen = projects.find((p) => p.id === projectId) ?? projects[0];
-  const ready = chosen && !missing && !busy;
+  const canPlan = !busy && task.trim() !== "";
+  const begin = (how: "run" | "plan" | "chat") => {
+    setBusy(true);
+    setProblem("");
+    // A chat gets only a repository that somebody really chose, not the one that is shown at first.
+    const its = how === "chat" ? projectId || undefined : chosen?.id;
+    return onStart(task, how, its, agent?.id)
+      .catch((error) => setProblem(messageOf(error)))
+      .finally(() => setBusy(false));
+  };
   return (
-    <form
-      className="stack"
-      onFocus={load} // someone else may have changed something
-      onSubmit={(e) => {
-        e.preventDefault();
-        if (!ready) return;
-        setBusy(true);
-        setProblem("");
-        onStart(chosen.id, task)
-          .catch((error) => setProblem(messageOf(error)))
-          .finally(() => setBusy(false));
-      }}
-    >
-      <label>
-        Task for Claude
+    <>
+      {(needs.needsRepository || needs.needsKey) && (
+        <Setup
+          isOwner={workspace.role === "owner"}
+          hasRepository={!needs.needsRepository}
+          hasKey={!needs.needsKey}
+        />
+      )}
+      <form
+        className="writer"
+        onFocus={load} // someone else may have changed something
+        onSubmit={(e) => {
+          e.preventDefault();
+          if (canPlan) void begin("plan");
+        }}
+      >
         <textarea
+          aria-label="What do you want to build?"
+          placeholder="What do you want to build? Describe the feature, or a single task."
           value={task}
           onChange={(e) => setTask(e.target.value)}
-          rows={3}
+          rows={4}
           maxLength={20_000}
           required
         />
-      </label>
-      <ProjectChoice
-        projects={projects}
-        value={chosen?.id}
-        onChange={setProjectId}
-      />
-      <button disabled={!ready}>Start session</button>
-      {missing && <p>{missing}</p>}
+        <div className="writer-bar">
+          {projects.length > 0 && (
+            <ProjectChoice
+              projects={projects}
+              value={chosen?.id}
+              onChange={setProjectId}
+            />
+          )}
+          {agents.length > 1 && (
+            <select
+              aria-label="Agent"
+              value={agent?.id}
+              onChange={(e) => setAgentId(e.target.value)}
+            >
+              {agents.map((a) => (
+                <option key={a.id} value={a.id}>
+                  {a.name}
+                </option>
+              ))}
+            </select>
+          )}
+          <span className="space" />
+          <Action look="ghost" disabled={busy} onClick={() => begin("chat")}>
+            Just chat
+          </Action>
+          <Action
+            disabled={!canPlan || !chosen || !agent || Boolean(missing)}
+            onClick={() => begin("run")}
+          >
+            Give to {agent?.name ?? "an agent"} now
+          </Action>
+          <button className="button primary" disabled={!canPlan}>
+            Plan tasks first
+          </button>
+        </div>
+      </form>
+      <p className="help">
+        A chat needs no description and no repository. Agents stay out of it
+        until someone mentions them.
+      </p>
+      {missing && !needs.needsRepository && !needs.needsKey && (
+        <p className="help">
+          {missing}{" "}
+          <a {...follow(settingsPath("agents"))}>Add it in Settings</a>
+        </p>
+      )}
       {problem && <p role="alert">{problem}</p>}
-    </form>
+    </>
+  );
+}
+
+interface SetupProps {
+  isOwner: boolean;
+  hasRepository: boolean;
+  hasKey: boolean;
+}
+/** What a new workspace still needs before agents can work. */
+function Setup({ isOwner, hasRepository, hasKey }: SetupProps) {
+  const steps = [
+    ["Connect a repository from GitHub", hasRepository, "repositories"],
+    ["Add an API key of Anthropic or OpenAI", hasKey, "agents"],
+  ] as const;
+  return (
+    <section className="card setup">
+      <h2>Before agents can start</h2>
+      <ol>
+        {steps.map(([name, isDone, part]) => (
+          <li key={part} data-done={isDone}>
+            <Icon name={isDone ? "check" : "next"} />
+            {isDone || !isOwner ? (
+              <span>
+                {name}
+                {isDone && <span className="help"> Done</span>}
+              </span>
+            ) : (
+              <a {...follow(settingsPath(part))}>{name}</a>
+            )}
+          </li>
+        ))}
+      </ol>
+      {!isOwner && <p className="help">An owner of the workspace does this.</p>}
+    </section>
   );
 }

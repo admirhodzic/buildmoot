@@ -5,9 +5,11 @@ import type { Actor } from "@buildmoot/shared";
 import {
   createSession,
   KeyReused,
+  listSessions,
   migrate,
   postMessage,
   readEvents,
+  readSession,
   runCommand,
   SessionExists,
   SessionNotFound,
@@ -136,6 +138,22 @@ test("creating a session can be repeated, but its id cannot be taken again", asy
     upTo(10).map(() => createSession(pool, request, workspaceId, "New")),
   );
   assert.equal((await readEvents(pool, ana.id, request.sessionId)).length, 1);
+});
+
+test("a chat has no goal, and is called what was first said in it", async (t) => {
+  const { pool, ana, workspaceId } = await setup(t);
+  const chat = { sessionId: randomUUID(), key: "create", actor: ana };
+  await createSession(pool, chat, workspaceId, " \n");
+  const name = async () =>
+    (await listSessions(pool, ana.id, workspaceId)).find(
+      (s) => s.id === chat.sessionId,
+    )?.name;
+  assert.equal(await name(), "");
+  for (const text of ["Shall we add printing?", "Yes"])
+    await postMessage(pool, { ...chat, key: text }, text);
+  assert.equal(await name(), "Shall we add printing?");
+  const details = await readSession(pool, ana.id, chat.sessionId);
+  assert.deepEqual([details.goal.trim(), details.projectId], ["", null]);
 });
 
 test("events can be read in parts and stay inside their session", async (t) => {

@@ -29,4 +29,6 @@ export interface AgentAdapter {
   interrupt(): void;
   /** Can be read once. Fails if the agent ends without finishing. */
   events(): AsyncIterable<AgentEvent>;
+  /** Ends what the agent left running, so that nothing changes while its work is saved. */
+  endCommands?(): Promise<void>;
 }

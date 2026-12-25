@@ -1,12 +1,15 @@
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { once } from "node:events";
+import { cpSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import {
   createServer,
   type IncomingMessage,
   type ServerResponse,
 } from "node:http";
 import type { AddressInfo } from "node:net";
+import { tmpdir } from "node:os";
+import path from "node:path";
 import { createInterface } from "node:readline";
 import { setTimeout as sleep } from "node:timers/promises";
 import { test, type TestContext } from "node:test";
@@ -19,6 +22,8 @@ async function setup(
   t: TestContext,
   limit = 1_000_000,
   answer: Answer = (response) => response.end('{"usage":{}}'),
+  provider = "anthropic",
+  file = fileURLToPath(new URL("../../../sandbox/proxy.mjs", import.meta.url)),
 ) {
   const received: { headers: IncomingMessage["headers"]; body: any }[] = [];
   const anthropic = createServer(async (request, response) => {
@@ -29,9 +34,7 @@ async function setup(
   }).listen(0, "127.0.0.1");
   await once(anthropic, "listening");
   const url = `http://127.0.0.1:${(anthropic.address() as AddressInfo).port}`;
-  const proxy = spawn(process.execPath, [
-    fileURLToPath(new URL("../../../sandbox/proxy.mjs", import.meta.url)),
-  ]);
+  const proxy = spawn(process.execPath, [file]);
   t.after(() => {
     anthropic.close();
     proxy.kill();
@@ -39,7 +42,10 @@ async function setup(
   const settings = {
     allow: ["example.com"],
     port: 0,
-    anthropic: { key: "real-key", token: "run-token", url, limit },
+    model: {
+      ...{ provider, key: "real-key", token: "run-token" },
+      ...{ url, limit },
+    },
   };
   proxy.stdin.write(`${JSON.stringify(settings)}\n`);
   const output = createInterface({ input: proxy.stdout });
@@ -56,7 +62,12 @@ async function setup(
   ) =>
     fetch(`http://127.0.0.1:${JSON.parse(line).ready}${path}`, {
       method: "POST",
-      headers: { "x-api-key": token, cookie: "x", "anthropic-beta": "b" },
+      headers: {
+        ...(provider === "openai"
+          ? { authorization: `Bearer ${token}`, originator: "codex" }
+          : { "x-api-key": token, "anthropic-beta": "b" }),
+        cookie: "x",
+      },
       body:
         typeof body === "string"
           ? body
@@ -351,4 +362,234 @@ test("leaving before the end does not make a request free", async (t) => {
   proxy.stdin.end(); // the run ends in the middle of an answer
   await once(proxy, "close");
   assert.ok(reports.at(-1)!.spent >= spent + 2500);
+});
+
+test("another provider needs only its own file", async (t) => {
+  const folder = mkdtempSync(path.join(tmpdir(), "buildmoot-proxy-"));
+  t.after(() => rmSync(folder, { recursive: true, maxRetries: 3 }));
+  const sandbox = fileURLToPath(new URL("../../../sandbox/", import.meta.url));
+  cpSync(sandbox, folder, { recursive: true });
+  writeFileSync(
+    path.join(folder, "providers", "example.mjs"),
+    `export const name = "Example";
+    export const paths = { "/ask": true };
+    export const tokenOf = (headers) => headers["x-api-key"];
+    export const authorize = (key) => ({ authorization: "Bearer " + key });
+    export const HEADERS = /^accept$/;
+    export const LIMIT_STATUS = 402;
+    export const errorOf = (message) => ({ wrong: message });
+    export const problemOf = (body) => (body.secretly ? "not that" : null);
+    export const meter = () => ({
+      most: 10,
+      accept() {}, read() {}, end() {},
+      cost: () => 60,
+    });`,
+  );
+  const { ask, received, reports } = await setup(
+    ...[t, 100, undefined, "example", path.join(folder, "proxy.mjs")],
+  );
+  const to = (path: string, body = {}) => ask(body, undefined, path);
+  assert.equal((await to("/ask"))[0], 200);
+  const { headers } = received[0]!;
+  assert.equal(headers.authorization, "Bearer real-key");
+  assert.equal(headers["x-api-key"], undefined);
+  assert.equal((await to("/v1/messages"))[0], 403); // that is Anthropic's
+  assert.deepEqual(await to("/ask", { secretly: true }), [
+    403,
+    '{"wrong":"Buildmoot: not that"}',
+  ]);
+  assert.equal((await to("/ask"))[0], 200);
+  assert.equal((await to("/ask"))[0], 402);
+  assert.deepEqual(reports.at(-1), { spent: 120, limited: true });
+  assert.equal(received.length, 2);
+});
+
+const SOL = "gpt-6.2-sol"; // $2 in, $10 out, for a million tokens
+const RESPONSES = "/v1/responses";
+const local = { type: "function", name: "wait" };
+/** Like a request that Codex makes. */
+const codex = (changes: object = {}) => ({
+  ...{ model: SOL, stream: true, store: false, tool_choice: "auto" },
+  ...{ include: ["reasoning.encrypted_content"], prompt_cache_key: "k" },
+  input: [
+    {
+      ...{ type: "additional_tools", role: "developer" },
+      tools: [{ type: "namespace", name: "functions", tools: [local] }],
+    },
+    { role: "user", content: [{ type: "input_text", text: "Hi" }] },
+  ],
+  ...changes,
+});
+/** Answers as OpenAI does, where the usage is in the last event. */
+const respond = (
+  response: ServerResponse,
+  usage: object | null,
+  { type = "completed", model = SOL } = {},
+) => {
+  response.writeHead(200, { "content-type": "text/event-stream" });
+  const say = (event: { type: string }) =>
+    response.write(`event: ${event.type}\ndata: ${JSON.stringify(event)}\n\n`);
+  const created = { type: "response.created", response: { usage: null } };
+  say(created);
+  // What a model writes must not be taken for the end.
+  const delta = 'data: {"type":"response.completed","response":{"usage":{}}}';
+  say({ type: "response.output_text.delta", ...{ delta } });
+  if (usage)
+    say({ type: `response.${type}`, ...{ response: { model, usage } } });
+};
+const setupOpenAI = async (
+  t: TestContext,
+  limit?: number,
+  answer: Answer = (response) => {
+    respond(response, {});
+    response.end();
+  },
+) => {
+  const s = await setup(t, limit, answer, "openai");
+  const ask = (body: object, path = RESPONSES, token?: string) =>
+    s.ask({ ...codex(), ...body }, token, path);
+  /** What the run has spent after its next report, which comes just after the answer. */
+  const spentAfter = async (work: () => Promise<unknown>) => {
+    const { length } = s.reports;
+    await work();
+    while (s.reports.length === length) await sleep(5);
+    return s.reports.at(-1)!.spent;
+  };
+  return { ...s, ask, spentAfter };
+};
+
+test("Codex reaches only what it needs at OpenAI", async (t) => {
+  const { ask, received } = await setupOpenAI(t);
+  assert.equal((await ask({}))[0], 200);
+  const { headers, body } = received[0]!;
+  assert.equal(headers.authorization, "Bearer real-key");
+  assert.equal(headers.originator, "codex");
+  assert.equal(headers.cookie, undefined);
+  // A project's own setting must not make the run dearer than what is counted.
+  assert.deepEqual(body, { ...codex(), service_tier: "default" });
+
+  assert.equal((await ask({}, RESPONSES, "other"))[0], 401);
+  for (const path of ["/v1/files", "/v1/responses/compact", "/v1/messages"])
+    assert.equal((await ask({}, path))[0], 403);
+
+  const said = (content: object) => ({
+    input: [{ role: "user", content: [content] }],
+  });
+  const url = "https://example.com/x";
+  const data = "data:image/png;base64,AA==";
+  const search = { type: "web_search" };
+  for (const refused of [
+    { tools: [search] },
+    { tools: [{ type: "mcp", server_url: url }] },
+    { tools: [{ type: "tool_search" }] }, // OpenAI would do the searching
+    { input: [{ type: "additional_tools", tools: [search] }] },
+    {
+      input: [
+        {
+          type: "additional_tools",
+          tools: [{ type: "namespace", name: "n", tools: [search] }],
+        },
+      ],
+    },
+    { input: [{ type: "tool_search_output", tools: [search] }] },
+    { input: [{ type: "web_search_call" }] },
+    { input: [{ id: "msg_1" }] }, // something that OpenAI has stored
+    said({ type: "input_image", image_url: url }),
+    said({ type: "input_image", image_url: data, file_id: "file-1" }),
+    said({ type: "input_file", file_url: url }),
+    {
+      input: [
+        {
+          type: "function_call_output",
+          output: [{ type: "input_image", image_url: url }],
+        },
+      ],
+    },
+    { store: true },
+    { store: undefined }, // means true
+    { previous_response_id: "resp_1" },
+    { background: true },
+    { service_tier: "fast" },
+    { model: "gpt-unknown" },
+  ]) {
+    const [status, text] = await ask(refused);
+    assert.equal(status, 403, JSON.stringify(refused));
+    assert.match(JSON.parse(text).error.message, /^Buildmoot: /);
+  }
+  assert.equal(received.length, 1);
+
+  for (const allowed of [
+    { tools: [local, { type: "tool_search", execution: "client" }] },
+    { input: [{ type: "compaction_trigger" }] },
+    said({ type: "input_image", image_url: data }),
+    { previous_response_id: null, service_tier: "auto" },
+  ])
+    assert.equal((await ask(allowed))[0], 200, JSON.stringify(allowed));
+  assert.equal(received.at(-1)!.body.service_tier, "default");
+});
+
+test("the cost is counted as OpenAI charges it", async (t) => {
+  let next: Parameters<typeof respond>[1];
+  let options: Parameters<typeof respond>[2];
+  const { ask, spentAfter } = await setupOpenAI(t, 1e9, (response) => {
+    if (options) respond(response, next, options);
+    else response.end(JSON.stringify({ model: SOL, usage: next }));
+    response.end();
+  });
+  let before = 0;
+  const cost = async (usage: object, how: typeof options | null = {}) => {
+    next = usage;
+    options = how ?? undefined;
+    const spent = await spentAfter(() => ask({ stream: how !== null }));
+    const difference = spent - before;
+    before = spent;
+    return difference;
+  };
+  const cached = {
+    input_tokens: 12_000,
+    input_tokens_details: {
+      cached_tokens: 4000,
+      cache_write_tokens: 7000,
+      cache_write_tokens_details: {
+        ttl_30m_tokens: 3000,
+        ttl_12h_tokens: 4000,
+      },
+    },
+    output_tokens: 100,
+    output_tokens_details: { reasoning_tokens: 60 }, // part of the output
+  };
+  const plain = { input_tokens: 1000, output_tokens: 100 };
+  assert.equal(await cost(plain), 3000);
+  assert.equal(await cost(plain, null), 3000); // not streamed
+  // 1000 plain, 3000 at 1.25 times, 4000 at 2.5 times, 4000 read, and 100 out
+  assert.equal(await cost(cached), 2000 + 7500 + 20_000 + 400 + 1000);
+  assert.equal(await cost(plain, { type: "incomplete" }), 3000);
+  assert.equal(await cost(plain, { type: "failed" }), 3000);
+  // It answered with a cheaper model, by its full name.
+  assert.equal(await cost(plain, { model: "gpt-6.1-terra-2026-10-01" }), 1500);
+  // Above 272,000 tokens, everything in the request costs more.
+  const most = { input_tokens: 272_000, output_tokens: 100 };
+  assert.equal(await cost(most), 545_000);
+  assert.equal(await cost({ ...most, input_tokens: 272_001 }), 1_089_504);
+});
+
+test("a Codex run ends at its limit, and leaving early is not free", async (t) => {
+  let ends = false;
+  const s = await setupOpenAI(t, 5000, (response) => {
+    respond(response, ends ? { input_tokens: 3000 } : null);
+    response.end(); // without the last event, as when the connection breaks
+  });
+  const { ask, received, reports, spentAfter } = s;
+  const spent = await spentAfter(() => ask({}));
+  assert.ok(spent > 300 && spent < 3000, String(spent)); // a guess
+  ends = true;
+  assert.equal(await spentAfter(() => ask({})), spent + 6000);
+  const [status, text] = await ask({});
+  assert.equal(status, 400);
+  assert.deepEqual(JSON.parse(text).error, {
+    message: "Buildmoot: this run reached its spending limit",
+    ...{ type: "invalid_request_error", param: null, code: null },
+  });
+  assert.deepEqual(reports.at(-1), { spent: spent + 6000, limited: true });
+  assert.equal(received.length, 2);
 });

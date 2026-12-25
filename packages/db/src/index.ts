@@ -1,13 +1,17 @@
 import { readdir, readFile } from "node:fs/promises";
 import pg from "pg";
 
+export * from "./agents.ts";
 export * from "./events.ts";
 export * from "./live.ts";
+export * from "./merges.ts";
 export * from "./people.ts";
 export * from "./projects.ts";
 export * from "./publications.ts";
+export * from "./reviews.ts";
 export * from "./runs.ts";
 export * from "./spending.ts";
+export * from "./tasks.ts";
 export type Pool = pg.Pool;
 export type Transaction = pg.PoolClient;
 

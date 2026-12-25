@@ -1,26 +1,68 @@
-import { useEffect, useState, type MouseEvent } from "react";
+import { useEffect, useMemo, useState, type MouseEvent } from "react";
 
-/** The session that the address names, or null for the home page. */
-const read = () =>
-  location.pathname.match(/^\/sessions\/([0-9a-f-]{36})\/?$/i)?.[1] ?? null;
+/** What a session's page shows beside the conversation, or in its place on a small screen. */
+export type View =
+  | { name: "conversation" | "tasks" | "code" }
+  /** One task, by its id. */
+  | { name: "task"; id: string };
+export const SETTINGS = ["repositories", "agents", "people", "system"] as const;
+export type SettingsPart = (typeof SETTINGS)[number];
+export type Route =
+  | { page: "home" }
+  | { page: "settings"; part: SettingsPart }
+  | { page: "session"; id: string; view: View };
 
-export const sessionPath = (id: string) => `/sessions/${id}`;
+export function readRoute(path: string, hash: string): Route {
+  const id = path.match(/^\/sessions\/([0-9a-f-]{36})\/?$/i)?.[1];
+  const settings = path.match(/^\/settings(?:\/([a-z]+))?\/?$/);
+  if (settings) {
+    // Without a part it is the first one. The parts were once places on one page, such as "#agents".
+    const wanted = settings[1] ?? (hash.slice(1) || SETTINGS[0]);
+    const part = SETTINGS.find((name) => name === wanted);
+    if (part) return { page: "settings", part };
+    if (!settings[1]) return { page: "settings", part: SETTINGS[0] };
+  }
+  if (!id) return { page: "home" };
+  const task = hash.match(/^#tasks\/([0-9a-f-]{36})$/i)?.[1];
+  const view: View = task
+    ? { name: "task", id: task }
+    : hash === "#tasks" || hash === "#code"
+      ? { name: hash === "#code" ? "code" : "tasks" }
+      : { name: "conversation" };
+  return { page: "session", id, view };
+}
+
+export const sessionPath = (
+  id: string,
+  view: View = { name: "conversation" },
+) =>
+  `/sessions/${id}${
+    view.name === "conversation"
+      ? ""
+      : view.name === "task"
+        ? `#tasks/${view.id}`
+        : `#${view.name}`
+  }`;
+
+export const settingsPath = (part: SettingsPart) => `/settings/${part}`;
 
 /** Changes the page without loading everything again. The browser's back button works as usual. */
 export function go(path: string) {
   history.pushState(null, "", path);
   dispatchEvent(new PopStateEvent("popstate"));
-  scrollTo(0, 0);
 }
 
-export function useSessionId(): string | null {
-  const [id, setId] = useState(read);
+export function useRoute(): Route {
+  const [address, setAddress] = useState(location.pathname + location.hash);
   useEffect(() => {
-    const update = () => setId(read());
+    const update = () => setAddress(location.pathname + location.hash);
     addEventListener("popstate", update);
     return () => removeEventListener("popstate", update);
   }, []);
-  return id;
+  return useMemo(() => {
+    const [path = "", hash = ""] = address.split(/(?=#)/);
+    return readRoute(path, hash);
+  }, [address]);
 }
 
 /** For links inside the app. Opening one in a new tab still works. */

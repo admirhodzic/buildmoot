@@ -11,10 +11,14 @@ import { test, type TestContext } from "node:test";
 import { fileURLToPath } from "node:url";
 import * as db from "@buildmoot/db";
 import type { SessionEvent } from "@buildmoot/shared";
+import type { AgentAdapter, AgentEvent } from "./agent.ts";
+import type { AgentKind } from "./agents.ts";
+import { createAcpAdapter } from "./acp.ts";
 import {
   addMember,
   addProject,
   createTestDatabase,
+  joinWork,
   testVault,
 } from "../../../packages/db/src/testing.ts";
 import {
@@ -64,9 +68,15 @@ async function setup(t: TestContext) {
     inputs: [] as string[],
     changed: "1 2 0",
     patch: "the patch",
+    /** What the agent wrote as its plan, each time the runner looks. */
+    plans: [] as string[],
+    scripts: [] as string[],
+    /** How long it takes to save the work. */
+    saveMs: 0,
     hasStart: true,
     removed: 0,
     key: "",
+    provider: "",
     limit: 0,
     /** What the proxy says while the agent works, and when the sandbox is removed. */
     spends: [] as Usage[],
@@ -76,6 +86,8 @@ async function setup(t: TestContext) {
     recording: string | object[],
     changes: Partial<RunContext> = {},
     retryOf?: string,
+    agentId?: string,
+    planner?: string,
   ) => {
     let file = recording as string;
     if (typeof recording !== "string") {
@@ -83,7 +95,9 @@ async function setup(t: TestContext) {
       writeFileSync(file, recording.map((x) => JSON.stringify(x)).join("\n"));
     }
     if (retryOf) await db.retryRun(pool, request(), retryOf);
-    else await db.startRun(pool, request(), projectId, "Do it");
+    else if (planner)
+      await db.startPlan(pool, request(), projectId, planner, "");
+    else await db.startRun(pool, request(), projectId, "Do it", agentId);
     const job = (await db.claimRun(pool, "r1"))!;
     const over = runAgent(job, {
       pool,
@@ -96,33 +110,44 @@ async function setup(t: TestContext) {
       },
       allow: [],
       vault: testVault,
-      anthropicUrl: "http://unused",
+      urlOf: () => "http://unused",
       minutes: 1,
       stop: new AbortController().signal,
       graceMs: 500,
-      createAgent: (sandbox, options) =>
-        startClaude(sandbox, { ...options, model: "x" }),
-      createSandbox: async ({ signal, anthropic }) => ({
-        name: "test",
+      kinds: { claude: { model: "x", start: startClaude } },
+      createSandbox: async ({ signal, model }) => ({
+        ...(Object.assign(state, {
+          ...{ key: model!.key, provider: model!.provider },
+          limit: model!.limit,
+        }),
+        { name: "test" }),
         model: { url: "", token: "" },
         async exec(script, { input, onOutput } = {}) {
           let given = "";
           for await (const part of input ?? []) given += part;
-          if (script.includes("git apply")) state.inputs.push(given);
+          state.scripts.push(script);
+          if (script.includes("head -c 1000000")) {
+            const next =
+              state.plans.length > 1 ? state.plans.shift() : state.plans[0];
+            onOutput?.(next ?? "");
+            return 0;
+          }
+          if (script.includes("mkdir -p /tmp/combine"))
+            state.inputs.push(given);
           if (script.includes("base64")) {
+            await sleep(state.saveMs, undefined, { signal });
             const encoded = Buffer.from(state.patch).toString("base64");
             onOutput?.(`${state.changed}\n${encoded}`);
           } else onOutput?.("a".repeat(40));
-          if (script.includes("cat-file")) return state.hasStart ? 0 : 1;
+          if (script.includes("cat-file")) {
+            onOutput?.(`\n${"b".repeat(40)}\n`);
+            return state.hasStart ? 0 : 80;
+          }
           if (!state.isAlive) return 1;
           return script === "setup" ? state.setupCode : 0;
         },
         start: () => {
-          Object.assign(state, {
-            key: anthropic!.key,
-            limit: anthropic!.limit,
-          });
-          setTimeout(() => state.spends.forEach(anthropic!.onUsage), 1500);
+          setTimeout(() => state.spends.forEach(model!.onUsage), 1500);
           return processOf(
             spawn(
               process.execPath,
@@ -132,7 +157,7 @@ async function setup(t: TestContext) {
           );
         },
         async remove() {
-          state.spendsLast.forEach(anthropic!.onUsage);
+          state.spendsLast.forEach(model!.onUsage);
           state.removed++;
         },
       }),
@@ -158,7 +183,10 @@ async function setup(t: TestContext) {
       await sleep(100);
     }
   };
-  return { pool, projectId, request, state, run, events, result, until };
+  return {
+    ...{ pool, projectId, workspaceId, request, state, run },
+    ...{ events, result, until },
+  };
 }
 const say = (text: string) => ({
   sessionUpdate: "agent_message_chunk",
@@ -174,9 +202,11 @@ test("what Claude does becomes events in the session", async (t) => {
   assert.equal((await result()).status, "done");
   const all = await events();
   const types = all.map((e) => e.type);
-  assert.deepEqual(types.slice(0, 3), [
+  assert.deepEqual(types.slice(0, 5), [
     "session.created",
+    "task.created",
     "run.requested",
+    "run.preparing",
     "run.started",
   ]);
   const tools = all.flatMap((e) => (e.type === "run.tool" ? [e.payload] : []));
@@ -241,6 +271,20 @@ test("people can stop a run, even when the agent does not listen", async (t) => 
   assert.equal(state.removed, 2);
 });
 
+test("a stopped run keeps its changes, even when saving them takes long", async (t) => {
+  const { pool, run, request, result, until, state } = await setup(t);
+  state.saveMs = 1500; // three times what the agent gets to stop
+  const { job, over } = await run([say("working"), { wait: true }]);
+  await until("run.text");
+  await db.stopRun(pool, request(), job.id);
+  await over;
+  const { status, changes } = await result();
+  assert.deepEqual(
+    [status, changes],
+    ["stopped", { files: 1, added: 2, removed: 0 }],
+  );
+});
+
 test("the next run builds on the finished work, and not on a stopped run", async (t) => {
   const { pool, run, request, events, result, until, state } = await setup(t);
   const { actor, sessionId } = request();
@@ -251,7 +295,12 @@ test("the next run builds on the finished work, and not on a stopped run", async
     added: 2,
     removed: 0,
   });
-  assert.deepEqual(state.inputs, []);
+  assert.deepEqual(state.inputs, ["", "", ""]);
+  const join = async (run: db.RunJob, patch: string) => {
+    await joinWork(pool, request(), run.id, patch);
+    state.inputs = [];
+  };
+  await join(first.job, "the patch");
 
   state.patch = "unfinished";
   const stopped = await run([say("working"), { wait: true }]);
@@ -268,11 +317,14 @@ test("the next run builds on the finished work, and not on a stopped run", async
   const next = await run([say("done")]);
   await next.over;
   assert.equal(next.job.continues, first.job.id);
-  assert.deepEqual(state.inputs, ["the patch", "the patch"]);
+  assert.deepEqual(state.inputs, [
+    ...["the patch", "", "", "the patch", "", ""],
+  ]);
+  await join(next.job, "everything");
   const last = await run([say("done")]);
   await last.over;
   assert.equal(last.job.continues, next.job.id);
-  assert.equal(state.inputs.at(-1), "both");
+  assert.deepEqual(state.inputs, ["everything", "", ""]);
   const starts = (await events()).flatMap((e) =>
     e.type === "run.started" ? [e.payload.commit] : [],
   );
@@ -592,9 +644,9 @@ test("a retry gets everything that people had sent to the runs before it", async
 
 test("the next run knows what was said, and how the last one ended", async (t) => {
   const { pool, run, request, events } = await setup(t);
-  await (
-    await run([say("I chose blue.")])
-  ).over;
+  const first = await run([say("I chose blue.")]);
+  await first.over;
+  await joinWork(pool, request(), first.job.id, "the patch");
   await db.postMessage(pool, request(), "x".repeat(20_000));
   const { over, job } = await run([{ echo: true }]);
   await over;
@@ -606,4 +658,190 @@ test("the next run knows what was said, and how the last one ended", async (t) =
   );
   assert.ok(text.includes("… (cut)"));
   assert.ok(text.length < 10_000);
+});
+
+/** Another program, which does not even speak the same protocol as Claude's. */
+const scripted: AgentKind = {
+  model: "usual",
+  start(sandbox, { cwd, model, rules }): AgentAdapter {
+    let task = "";
+    return {
+      start: async (run) => void (task = run.task),
+      send: async () => {},
+      isWorking: () => false,
+      interrupt() {},
+      async *events(): AsyncGenerator<AgentEvent> {
+        const code = await sandbox.exec("build", { cwd });
+        const tool = { id: "1", title: "build", output: `exit ${code}` };
+        yield { type: "tool", ...tool, status: "done" };
+        yield { type: "text", text: JSON.stringify({ model, rules, task }) };
+        yield { type: "done", reason: "finished" };
+      },
+    };
+  },
+};
+
+test("a second agent needs only its own adapter, name and key", async (t) => {
+  const s = await setup(t);
+  const { pool, projectId, workspaceId, request, run, state, events } = s;
+  const { actor } = request();
+  const agentId = await db.addAgent(pool, workspaceId, {
+    ...{ name: "Scripty", kind: "scripted", provider: "example" },
+    ...{ model: "special", instructions: "Write short code." },
+  });
+  const kinds = {
+    claude: { model: "x", start: startClaude },
+    scripted,
+  };
+  await assert.rejects(
+    db.startRun(pool, request(), projectId, "Do it", agentId),
+    (e) => e instanceof db.KeyMissing && e.provider === "example",
+  );
+  const save = (provider: string, key: string) =>
+    db.saveKey(pool, testVault, actor.id, workspaceId, provider, key);
+  await save("example", "example-key");
+
+  // Claude goes first, and then the other agent builds on that.
+  const one = await run([say("I am Claude")]);
+  await one.over;
+  await joinWork(pool, request(), one.job.id, "the patch");
+  assert.deepEqual([state.provider, state.key], ["anthropic", "test-key"]);
+  const two = await run([], { kinds }, undefined, agentId);
+  await two.over;
+  assert.equal((await s.result()).status, "done");
+  assert.deepEqual([state.provider, state.key], ["example", "example-key"]);
+  assert.equal(two.job.continues, one.job.id);
+
+  const mine = (await events()).filter((e) => e.seq >= two.job.requestSeq);
+  const [asked, ...done] = mine;
+  assert.ok(asked!.type === "run.requested");
+  assert.deepEqual(asked!.payload.agent, { id: agentId, name: "Scripty" });
+  for (const { actor } of done)
+    assert.deepEqual(actor, { type: "agent", id: agentId });
+  const { model, rules, task } = JSON.parse(written(mine));
+  assert.equal(model, "special");
+  assert.match(rules, /^You are Scripty\. .*Write short code\.$/s);
+  // It is not told that Claude's words are its own.
+  assert.match(task, /"from":"the agent Claude","to":"people".*I am Claude/);
+  assert.match(task, /"to":"the agent Claude, in another run"/);
+  assert.ok(!task.includes('"from":"you"'));
+
+  // Changing the agent changes later runs. A retry stays with the same agent.
+  await pool.query("UPDATE agent SET model = NULL WHERE id = $1", [agentId]);
+  const failed = await run([], {}, undefined, agentId); // this runner does not know it
+  await failed.over;
+  assert.match((await s.result()).problem!, /cannot run Scripty yet/);
+  const again = await run([], { kinds }, failed.job.id);
+  await again.over;
+  assert.equal(again.job.agent.id, agentId);
+  const last = (await events()).filter((e) => e.seq > again.job.requestSeq);
+  assert.equal(JSON.parse(written(last)).model, "usual");
+});
+
+test("an agent's commands are ended when it is interrupted, and before its work is saved", async (t) => {
+  const { run, request, until, pool, result, state } = await setup(t);
+  let ended = 0;
+  const kind: AgentKind = {
+    model: "x",
+    start: (sandbox, { cwd }) =>
+      createAcpAdapter(sandbox.start([], { cwd, env: {} }), {
+        mode: "bypassPermissions",
+        async endCommands() {
+          state.patch = `ended ${++ended}`;
+        },
+      }),
+  };
+  const { job, over } = await run([say("busy"), { wait: true }], {
+    kinds: { claude: kind },
+  });
+  await until("run.text");
+  assert.equal(ended, 0);
+  await db.sendToRun(pool, request(), job.id, "Now!", true);
+  await over;
+  assert.equal((await result()).status, "done");
+  assert.equal(ended, 2);
+  const { patch } = await db.readWork(pool, job.id);
+  assert.equal(String(patch), "ended 2");
+
+  // Once is enough when a person stops it.
+  const last = await run([say("busy"), { wait: true }], {
+    kinds: { claude: kind },
+  });
+  await until("run.text", last.job.id);
+  await db.stopRun(pool, request(), last.job.id);
+  await last.over;
+  assert.equal(ended, 3);
+});
+
+const PLAN = JSON.stringify({
+  tasks: [
+    { id: "a", title: "First", agent: "Claude", checks: ["It works"] },
+    { id: "b", title: "Second", agent: "Claude", waitsFor: ["a"] },
+  ],
+});
+
+test("an agent drafts a plan, corrects it when asked, and changes no code", async (t) => {
+  const { pool, run, events, result, state, workspaceId, request } =
+    await setup(t);
+  const [claude] = await db.listAgents(pool, request().actor.id, workspaceId);
+  state.plans = ["{", PLAN];
+  const { job, over } = await run(
+    [{ echo: true }, say("Here it is")],
+    ...([{}, undefined, undefined, claude!.id] as const),
+  );
+  await over;
+  assert.deepEqual(
+    [(await result()).status, (await result()).tasks, (await result()).problem],
+    ["done", 2, null],
+  );
+  const all = await events();
+  const said = all
+    .map((e) => (e.type === "run.text" ? e.payload.text : ""))
+    .join("");
+  assert.match(said, /prompted: [^]*"goal":"Goal"/);
+  assert.match(said, /the Buildmoot system[^]*not valid JSON/);
+  const created = all.filter((e) => e.type === "task.created");
+  assert.deepEqual(
+    created.map((e) => [e.payload.title, e.actor.id, e.causedBy]),
+    [
+      ["First", claude!.id, job.requestSeq],
+      ["Second", claude!.id, job.requestSeq],
+    ],
+  );
+  assert.deepEqual(created[1]!.payload.waitsFor, [created[0]!.payload.taskId]);
+  assert.ok(state.scripts.some((x) => x.startsWith("chmod")));
+  assert.ok(!state.scripts.some((x) => x.includes("base64"))); // never looks for changes
+});
+
+test("a plan that stays wrong is explained, and a stopped one is not used", async (t) => {
+  const { pool, run, events, result, state, workspaceId, request } =
+    await setup(t);
+  const [claude] = await db.listAgents(pool, request().actor.id, workspaceId);
+  const plan = (recording: object[]) =>
+    run(recording, {}, undefined, undefined, claude!.id);
+  state.plans = ['{"tasks": []}'];
+  await (
+    await plan([say("Done")])
+  ).over;
+  assert.match(
+    (await result()).problem!,
+    /with a mistake: .*at least one task/,
+  );
+
+  state.plans = [PLAN];
+  const { job, over } = await plan([say("Wait"), { wait: true }]);
+  await sleep(1500);
+  await db.stopRun(pool, request(), job.id);
+  await over;
+  assert.equal((await result()).status, "stopped");
+
+  state.plans = []; // asks people something instead
+  await (
+    await plan([say("Which one?")])
+  ).over;
+  assert.deepEqual(
+    [(await result()).status, (await result()).tasks],
+    [...["done", undefined]],
+  );
+  assert.ok(!(await events()).some((e) => e.type === "task.created"));
 });

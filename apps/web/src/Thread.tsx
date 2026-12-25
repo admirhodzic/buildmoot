@@ -1,0 +1,236 @@
+import { useEffect, useRef } from "react";
+import { withoutMentions } from "@buildmoot/shared";
+import { useSession } from "./context.ts";
+import type { Message, Note, Run } from "./conversation.ts";
+import { Icon, type IconName } from "./icons.tsx";
+import { follow, sessionPath } from "./navigation.ts";
+import { nameOf } from "./recipient.ts";
+import { RunCard } from "./RunCard.tsx";
+import { Avatar, LongText, plural, Time } from "./ui.tsx";
+
+/**
+ * Stays at the end while new things arrive, unless the person has scrolled up to read. It begins at the
+ * end each time that it is shown.
+ */
+function useFollowEnd(isShown: boolean, content: unknown) {
+  const box = useRef<HTMLDivElement>(null);
+  const isAtEnd = useRef(true);
+  const wasShown = useRef(false);
+  useEffect(() => {
+    const { current } = box;
+    if (current && isShown && (isAtEnd.current || !wasShown.current))
+      current.scrollTop = current.scrollHeight;
+    wasShown.current = isShown;
+  }, [isShown, content]);
+  const onScroll = () => {
+    const { scrollHeight, scrollTop, clientHeight } = box.current!;
+    isAtEnd.current = scrollTop + clientHeight > scrollHeight - 80;
+  };
+  return { box, onScroll };
+}
+
+/** What people and agents said and did, oldest first. */
+export function Thread({ isShown }: { isShown: boolean }) {
+  const { conversation, details } = useSession();
+  const { box, onScroll } = useFollowEnd(isShown, conversation);
+  const { items } = conversation;
+  return (
+    <div className="thread" ref={box} onScroll={onScroll}>
+      <LongGoal goal={details.goal} />
+      {items.length === 0 && (
+        <p className="empty">
+          Nothing has happened yet. Write to people here, or mention an agent to
+          give it a task.
+        </p>
+      )}
+      <ol aria-label="Conversation">
+        {items.map((item) => (
+          <li key={item.seq} className={item.kind}>
+            {item.kind === "message" && <Said message={item} />}
+            {item.kind === "run" && (
+              <>
+                <Asked run={item} />
+                <RunCard run={item} />
+              </>
+            )}
+            {item.kind === "note" && <Noted note={item} />}
+          </li>
+        ))}
+      </ol>
+    </div>
+  );
+}
+
+/** The header has only the first line of it. */
+const LongGoal = ({ goal }: { goal: string }) =>
+  goal.trim().includes("\n") || goal.length > 90 ? (
+    <div className="goal">
+      <strong>Goal</strong>
+      <LongText text={goal} />
+    </div>
+  ) : null;
+
+function Said({ message }: { message: Message }) {
+  const { nameOf: person, list } = useSession();
+  const { by, at, text, run } = message;
+  return (
+    <article className="said">
+      <Avatar name={person(by)} />
+      <div>
+        <p className="author">
+          <strong>{person(by)}</strong>
+          {run && (
+            <span>
+              to {run.agent} · {nameOf(run, list.tasks)}
+            </span>
+          )}
+          <Time at={at} />
+        </p>
+        <LongText text={text} />
+        {run && <p className="help">{deliveryOf(message, run)}</p>}
+      </div>
+    </article>
+  );
+}
+
+function deliveryOf(
+  { isDelivered, urgent }: Message,
+  { agent, end }: Run,
+): string {
+  if (isDelivered && urgent) return `${agent} stopped its step to read this.`;
+  if (isDelivered && !end)
+    return `${agent} has this, and reads it after its current step.`;
+  if (isDelivered) return `${agent} got this while it worked.`;
+  return end
+    ? `${agent} did not get this, because its run ended first.${end.status === "done" ? "" : " A retry includes it."}`
+    : `Waiting for ${agent}…`;
+}
+
+/** Why a run began. */
+function Asked({ run }: { run: Run }) {
+  const { nameOf: person, list, details } = useSession();
+  const { agent, by, at } = run;
+  const task = run.taskId && (
+    <a {...follow(sessionPath(details.id, { name: "task", id: run.taskId }))}>
+      {nameOf(run, list.tasks)}
+    </a>
+  );
+  if (run.because)
+    return (
+      <Line icon="branch" at={at}>
+        {agent} got {task} back, to{" "}
+        {run.because === "conflict"
+          ? "resolve the conflict"
+          : "make the checks pass"}
+      </Line>
+    );
+  if (run.reviews) return null; // the card says it all
+  const text = run.isTyped
+    ? withoutMentions(run.task, agent)
+    : run.revises
+      ? run.feedback
+      : undefined;
+  const what = run.retryOf
+    ? "asked for another try of"
+    : run.revises
+      ? "sent back"
+      : "started";
+  const about = run.plan
+    ? `asked ${agent} for ${run.retryOf ? "another try of the plan" : "a plan"}`
+    : null;
+  if (!text || run.retryOf)
+    return (
+      <Line icon="play" at={at}>
+        {person(by)}{" "}
+        {about ?? (
+          <>
+            {what} {task ?? nameOf(run, list.tasks)}
+          </>
+        )}
+      </Line>
+    );
+  return (
+    <article className="said">
+      <Avatar name={person(by)} />
+      <div>
+        <p className="author">
+          <strong>{person(by)}</strong>
+          <span>
+            {about ?? (run.revises ? <>sent back {task}</> : `to ${agent}`)}
+          </span>
+          <Time at={at} />
+        </p>
+        <LongText text={text} />
+      </div>
+    </article>
+  );
+}
+
+function Line(props: {
+  icon: IconName;
+  at: string;
+  tone?: "good" | "bad";
+  children: React.ReactNode;
+}) {
+  return (
+    <p className="line" data-tone={props.tone}>
+      <Icon name={props.icon} />
+      <span>{props.children}</span>
+      <Time at={props.at} />
+    </p>
+  );
+}
+
+function Noted({ note }: { note: Note }) {
+  const { nameOf: person, list, details } = useSession();
+  const { what, run, by, at, merge } = note;
+  const name = nameOf(run, list.tasks);
+  const task = run.taskId ? (
+    <a {...follow(sessionPath(details.id, { name: "task", id: run.taskId }))}>
+      {name}
+    </a>
+  ) : (
+    name
+  );
+  if (what === "approved")
+    return (
+      <Line icon="check" at={at}>
+        {person(by)} approved {task}
+      </Line>
+    );
+  if (what === "withdrawn")
+    return (
+      <Line icon="undo" at={at}>
+        {by ? person(by) : "Buildmoot"} took back the approval of {task}
+      </Line>
+    );
+  if (what === "pull request") {
+    const { url, number, isNew } = run.publication ?? {};
+    return (
+      <Line icon="branch" at={at} tone="good">
+        {isNew ? "Opened" : "Updated"}{" "}
+        <a href={url} target="_blank" rel="noreferrer">
+          pull request #{number}
+        </a>
+        , sent by {person(by)}
+      </Line>
+    );
+  }
+  if (merge?.result === "joined")
+    return (
+      <Line icon="branch" at={at} tone="good">
+        Merged {task}
+        {merge.checked && ", checks passed"}
+      </Line>
+    );
+  return (
+    <Line icon="alert" at={at} tone="bad">
+      {task}{" "}
+      {merge?.result === "conflict"
+        ? `conflicts with newer code in ${plural(merge.files.length, "file")}`
+        : merge?.result === "checks"
+          ? "does not pass the checks on the combined code"
+          : `was not merged. ${merge?.result === "problem" ? merge.problem : ""}`}
+    </Line>
+  );
+}

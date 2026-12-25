@@ -22,6 +22,15 @@ export interface Project {
   fullName: string;
   defaultBranch: string;
   setupCommand: string;
+  /** Has to succeed before a task's work becomes part of a session's code. Empty for none. */
+  checkCommand: string;
+  /** Whether another agent looks at finished work before people do. */
+  autoReview: boolean;
   /** The newest attempt to open the project in a sandbox. */
   checkout: Checkout | null;
 }
+
+export type ProjectSettings = Pick<
+  Project,
+  "setupCommand" | "checkCommand" | "autoReview"
+>;

@@ -37,6 +37,8 @@ export interface CommandContext {
     type: T,
     payload: EventPayloads[T],
     causedBy?: number,
+    /** Whose act it is, if not the one of whoever sent the command. */
+    by?: Actor,
   ): Promise<number>;
 }
 
@@ -78,7 +80,7 @@ async function runLocked<R extends object>(
 
   const result = await work({
     client,
-    async append(type, payload, causedBy) {
+    async append(type, payload, causedBy, by = actor) {
       const next = ++seq;
       await client.query(
         `INSERT INTO event (session_id, seq, actor_type, actor_id, type, payload, caused_by)
@@ -86,8 +88,8 @@ async function runLocked<R extends object>(
         [
           sessionId,
           next,
-          actor.type,
-          actor.id,
+          by.type,
+          by.id,
           type,
           toJson(payload),
           causedBy ?? null,
@@ -147,6 +149,18 @@ export function postMessage(
   }));
 }
 
+/** The goal of session `s`. A chat begins without one, and then its first message says what it is about. */
+export const NAME = `CASE WHEN btrim(s.goal, E' \\n\\r\\t') <> '' THEN s.goal ELSE coalesce(
+  (SELECT coalesce(payload->>'text', payload->>'task') FROM event
+   WHERE session_id = s.id AND type IN ('message.posted', 'run.requested') ORDER BY seq LIMIT 1), '') END`;
+
+/** How many tasks of session `s` have a newest run like this. */
+const countTasks = (
+  condition: string,
+) => `(SELECT count(*)::int FROM task t JOIN LATERAL (
+  SELECT status, combined FROM run WHERE task_id = t.id ORDER BY request_seq DESC LIMIT 1) r ON ${condition}
+  WHERE t.session_id = s.id)`;
+
 /** The newest sessions of a workspace. Empty for anyone who is not a member. */
 export async function listSessions(
   pool: Pool,
@@ -154,14 +168,21 @@ export async function listSessions(
   workspaceId: string,
 ): Promise<SessionSummary[]> {
   const { rows } = await pool.query(
-    `SELECT id, goal, created_at FROM session s
-     WHERE workspace_id = $1 AND ${IS_MEMBER} ORDER BY created_at DESC, id LIMIT 100`,
+    `SELECT id, ${NAME} AS name, created_at,
+       (SELECT created_at FROM event WHERE session_id = s.id AND seq = s.last_seq) AS changed_at,
+       (SELECT count(*)::int FROM task WHERE session_id = s.id) AS tasks,
+       ${countTasks("r.status = 'done' AND r.combined")} AS done,
+       ${countTasks("r.status = 'done' AND NOT r.combined")} AS waiting,
+       (SELECT count(*)::int FROM run WHERE session_id = s.id AND status IN ('queued', 'running')) AS active
+     FROM session s WHERE workspace_id = $1 AND ${IS_MEMBER} ORDER BY changed_at DESC, id LIMIT 100`,
     [workspaceId, personId],
   );
   return rows.map((r) => ({
     id: r.id,
-    goal: r.goal,
+    name: r.name,
     createdAt: r.created_at.toISOString(),
+    changedAt: (r.changed_at ?? r.created_at).toISOString(),
+    ...{ tasks: r.tasks, done: r.done, waiting: r.waiting, active: r.active },
   }));
 }
 
@@ -174,7 +195,11 @@ export async function readSession(
     `SELECT s.id, s.goal, s.created_at, json_build_object('id', w.id, 'name', w.name, 'role', me.role) AS workspace,
        (SELECT json_object_agg(p.id, p.login) FROM person p WHERE
           p.id IN (SELECT person_id FROM member WHERE workspace_id = w.id) OR
+          p.id IN (SELECT responsible_id FROM task WHERE session_id = s.id) OR
           p.id::text IN (SELECT actor_id FROM event WHERE session_id = s.id AND actor_type = 'person')) AS people,
+       (SELECT json_agg(person_id) FROM member WHERE workspace_id = w.id) AS members,
+       (SELECT json_agg(json_build_object('id', a.id, 'name', a.name, 'provider', a.provider) ORDER BY a.created_at, a.id)
+        FROM agent a WHERE a.workspace_id = w.id) AS agents,
        (SELECT project_id FROM run WHERE session_id = s.id ORDER BY request_seq DESC LIMIT 1) AS project_id
      FROM session s JOIN workspace w ON w.id = s.workspace_id
      JOIN member me ON me.workspace_id = w.id AND me.person_id = $2
@@ -189,6 +214,8 @@ export async function readSession(
     createdAt: session.created_at.toISOString(),
     workspace: session.workspace,
     people: session.people,
+    members: session.members,
+    agents: session.agents,
     projectId: session.project_id,
   };
 }
@@ -222,7 +249,8 @@ export async function readEvents(
 }
 
 /** PostgreSQL cannot store NUL characters or broken Unicode, and command output can contain both. */
-const clean = (text: string) => text.toWellFormed().replaceAll("\0", "\uFFFD");
+export const clean = (text: string) =>
+  text.toWellFormed().replaceAll("\0", "\uFFFD");
 const toJson = (value: object) =>
   JSON.stringify(value, (_key, v: unknown) =>
     typeof v === "string" ? clean(v) : v,

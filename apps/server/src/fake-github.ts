@@ -349,6 +349,15 @@ export function createFakeGitHub(
       fake.pulls.push(pull);
       return json(pull, 201);
     }
+    const [, changedIn, changedNumber] =
+      url.pathname.match(/^\/repos\/([\w-]+\/[\w-]+)\/pulls\/(\d+)$/) ?? [];
+    const changed = fake.pulls.find((p) => p.number === Number(changedNumber));
+    const its = FAKE_REPOSITORIES.find((r) => r.name === changedIn);
+    if (request.method === "PATCH" && changed && its && reaches(its.id)) {
+      if (!grant!.canWrite) return json({ message: "Forbidden" }, 403);
+      changed.body = JSON.parse(await read(request)).body;
+      return json(changed);
+    }
     const shown = fake.pulls.find(
       (p) => url.pathname === new URL(p.html_url).pathname,
     );

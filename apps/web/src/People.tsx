@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useState } from "react";
 import type { Workspace, WorkspacePerson } from "@buildmoot/shared";
 import { api, messageOf } from "./api.ts";
+import { Action, Avatar, confirmed, Pill } from "./ui.tsx";
 
 interface PeopleProps {
   workspace: Workspace;
@@ -43,38 +44,44 @@ export function People({ workspace, isInSession = false }: PeopleProps) {
       },
       `${login.trim()} can now sign in with GitHub. Buildmoot does not send a message, so send them ${isInSession ? "this page's address" : "the address of a session"} yourself.`,
     );
-  const remove = ({ githubId, login }: WorkspacePerson) => {
-    if (confirm(`Remove ${login} from ${workspace.name}?`))
-      void act(
+  const remove = async ({ githubId, login }: WorkspacePerson) => {
+    const question = {
+      title: `Remove ${login} from ${workspace.name}?`,
+      text: "They lose access to all of its sessions at once.",
+      action: "Remove",
+    };
+    if (await confirmed(question))
+      await act(
         () => api("DELETE", `${path}/${githubId}`),
         `${login} no longer has access.`,
       );
   };
 
   return (
-    <div>
-      <ul>
+    <div className="stack">
+      <ul className="rows">
         {people.map((p) => (
-          <li key={p.githubId} className="row">
-            <span>
-              {p.login}
-              {p.role === "owner" && " · Owner"}
-              {!p.hasJoined && " · Invited, has not signed in yet"}
-            </span>
+          <li key={p.githubId}>
+            <Avatar name={p.login} />
+            <span className="name">{p.login}</span>
+            {p.role === "owner" && <Pill>Owner</Pill>}
+            {!p.hasJoined && <Pill tone="ask">Invited</Pill>}
             {isOwner && p.role !== "owner" && (
-              <button
+              <Action
+                look="ghost"
                 disabled={busy}
                 aria-label={`Remove ${p.login}`}
                 onClick={() => remove(p)}
               >
                 Remove
-              </button>
+              </Action>
             )}
           </li>
         ))}
       </ul>
       {isOwner ? (
         <form
+          className="inline"
           onSubmit={(e) => {
             e.preventDefault();
             void invite();
@@ -91,15 +98,13 @@ export function People({ workspace, isInSession = false }: PeopleProps) {
               required
             />
           </label>
-          <button disabled={busy || !login.trim()}>Invite</button>
+          <button className="button plain" disabled={busy || !login.trim()}>
+            Invite
+          </button>
         </form>
       ) : (
         <p className="help">Only an owner can invite people.</p>
       )}
-      <p className="help">
-        Everyone here can open all sessions in {workspace.name}, give Claude
-        work and stop it.
-      </p>
       <p role="status">{said}</p>
       {problem && <p role="alert">{problem}</p>}
     </div>

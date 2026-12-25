@@ -1,12 +1,16 @@
 import { randomUUID } from "node:crypto";
 import type { Actor } from "@buildmoot/shared";
 import {
+  approveWork,
+  claimMerge,
   connectProject,
   createPool,
   createVault,
   findSignedIn,
+  finishMerge,
   invite,
   listProjects,
+  readWork,
   saveChoices,
   saveKey,
   signIn,
@@ -83,9 +87,31 @@ export async function addProject(
     defaultBranch: "main",
   },
 ): Promise<string> {
-  await saveKey(pool, testVault, ownerId, workspaceId, "test-key"); // runs need one
+  await saveKey(pool, testVault, ownerId, workspaceId, "anthropic", "test-key"); // runs need one
   await saveChoices(pool, ownerId, [repository]);
   await connectProject(pool, ownerId, workspaceId, repository.githubId);
   const projects = await listProjects(pool, ownerId, workspaceId);
-  return projects.find((p) => p.fullName === repository.fullName)!.id;
+  const { id } = projects.find((p) => p.fullName === repository.fullName)!;
+  // Most tests are not about reviews, and would find one more run than they asked for.
+  await pool.query("UPDATE project SET auto_review = false WHERE id = $1", [
+    id,
+  ]);
+  return id;
+}
+
+/** Approves finished work and lets it join, as runner r1 would. `patch` is all of the session's code then. */
+export async function joinWork(
+  pool: Pool,
+  { sessionId, actor }: { sessionId: string; actor: Actor },
+  runId: string,
+  patch: string | Buffer,
+): Promise<void> {
+  await approveWork(pool, { sessionId, actor, key: randomUUID() }, runId);
+  const job = await claimMerge(pool, "r1");
+  if (job?.runId !== runId) throw new Error("Other work has its turn first");
+  const { commit } = await readWork(pool, runId);
+  await finishMerge(pool, "r1", job, {
+    ...{ result: "joined", checked: false, commit },
+    changes: { files: 1, added: 1, removed: 0, patch: Buffer.from(patch) },
+  });
 }

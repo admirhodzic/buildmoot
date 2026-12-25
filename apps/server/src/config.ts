@@ -1,4 +1,5 @@
 import { createVault, type Vault } from "@buildmoot/db";
+import { providerUrl } from "@buildmoot/shared";
 
 export interface Config {
   /** Where people open the app. GitHub sends them back here. */
@@ -14,7 +15,8 @@ export interface Config {
   };
   /** Encrypts the workspaces' keys. Null when this server has no secret for that. */
   vault: Vault | null;
-  anthropicUrl: string;
+  /** Where a provider's API is. */
+  urlOf: (provider: string) => string;
   /** How often open pages hear from the backend. Only tests change it. */
   liveEveryMs?: number;
 }
@@ -30,6 +32,6 @@ export function loadConfig(env = process.env): Config {
       apiUrl: env.GITHUB_API_URL || "https://api.github.com",
     },
     vault: createVault(env.KEY_ENCRYPTION_KEY),
-    anthropicUrl: env.ANTHROPIC_URL || "https://api.anthropic.com",
+    urlOf: (provider) => providerUrl(provider, env),
   };
 }

@@ -1,12 +1,28 @@
 import { useCallback, useEffect, useState } from "react";
-import type { Me, Workspace } from "@buildmoot/shared";
-import { useSessionId } from "./navigation.ts";
-import { People } from "./People.tsx";
-import { Projects } from "./Projects.tsx";
+import type { Me, SessionSummary, Workspace } from "@buildmoot/shared";
+import { api } from "./api.ts";
+import { Icon } from "./icons.tsx";
+import {
+  follow,
+  go,
+  sessionPath,
+  settingsPath,
+  useRoute,
+  type Route,
+} from "./navigation.ts";
 import { Session } from "./Session.tsx";
 import { Sessions } from "./Sessions.tsx";
-import { SpendingSettings } from "./Spending.tsx";
-import { Status } from "./Status.tsx";
+import { Settings } from "./Settings.tsx";
+import { useHealth } from "./Status.tsx";
+import {
+  Action,
+  Avatar,
+  Confirmation,
+  nameOfSession,
+  Menu,
+  MenuContext,
+  PageHeader,
+} from "./ui.tsx";
 
 /** Why the last attempt to sign in did not work. The backend adds it to the address. */
 const PROBLEMS: Record<string, string> = {
@@ -38,73 +54,118 @@ async function loadAccount(): Promise<Account> {
 }
 
 export function App() {
-  const sessionId = useSessionId();
+  const route = useRoute();
   const [account, setAccount] = useState<Account>("loading");
-  const [problem] = useState(
+  const [problem, setProblem] = useState(
     () => PROBLEMS[new URLSearchParams(location.search).get("signin") ?? ""],
   );
-
   useEffect(() => {
     // Keeps the message from coming back on a reload.
     if (location.search) history.replaceState(null, "", location.pathname);
+    if (CHOOSING) go(settingsPath("repositories"));
     void loadAccount().then(setAccount);
   }, []);
 
-  if (sessionId && typeof account === "object")
-    return <Session key={sessionId} id={sessionId} me={account} />;
+  if (typeof account === "object")
+    return (
+      <>
+        <Shell
+          me={account}
+          route={route}
+          problem={problem}
+          onRead={() => setProblem(undefined)}
+          onSignedOut={() => setAccount("signed-out")}
+        />
+        <Confirmation />
+      </>
+    );
+  const session = route.page === "session" ? `?session=${route.id}` : "";
   return (
-    <main>
-      <h1>Buildmoot</h1>
-      {problem && <p role="alert">{problem}</p>}
+    <main className="welcome">
+      <Brand />
+      {problem && (
+        <p role="alert" className="notice">
+          {problem}
+        </p>
+      )}
       {account === "loading" && <p>Loading…</p>}
       {account === "unreachable" && (
         <>
-          <p role="alert">Buildmoot is not responding.</p>
-          <button onClick={() => location.reload()}>Try again</button>
+          <h1>Buildmoot is not responding</h1>
+          <Action onClick={() => location.reload()}>Try again</Action>
         </>
       )}
       {account === "signed-out" && (
         <>
+          <h1>Build software together, with people and AI agents</h1>
           <p>
-            A shared workspace for people and AI coding agents. You need an
-            invitation to enter.
+            Plan a feature, let several agents work on it at the same time, and
+            review everything before it is merged.
           </p>
-          <a
-            className="button"
-            href={`/auth/github${sessionId ? `?session=${sessionId}` : ""}`}
-          >
+          <a className="button primary" href={`/auth/github${session}`}>
             Sign in with GitHub
           </a>
+          <p className="help">You need an invitation to enter.</p>
         </>
       )}
-      {typeof account === "object" && (
-        <Home me={account} onSignedOut={() => setAccount("signed-out")} />
-      )}
-      <Status />
     </main>
   );
 }
 
-function WorkspaceView({ workspace }: { workspace: Workspace }) {
-  const [changes, setChanges] = useState(0); // tells the task form to look again
-  const onChange = useCallback(() => setChanges((n) => n + 1), []);
-  return (
-    <section>
-      <div className="row">
-        <h2>{workspace.name}</h2>
-        <span>{workspace.role === "owner" ? "Owner" : "Member"}</span>
-      </div>
-      <Projects workspace={workspace} choosing={CHOOSING} onChange={onChange} />
-      <h3>People</h3>
-      <People workspace={workspace} />
-      <SpendingSettings workspace={workspace} onChange={onChange} />
-      <Sessions workspace={workspace} changes={changes} />
-    </section>
-  );
+const Brand = () => (
+  <span className="brand">
+    <img src="/icon.svg" alt="" width="24" height="24" />
+    Buildmoot
+  </span>
+);
+
+const CHOSEN = "buildmoot-workspace";
+
+/** The sessions of a workspace, looked up again from time to time while the page is visible. */
+function useSessions(workspaceId: string | undefined, page: string) {
+  const [state, setState] = useState<{ of: string; list: SessionSummary[] }>();
+  const load = useCallback(() => {
+    if (!workspaceId || document.hidden) return;
+    const path = `/api/workspaces/${workspaceId}/sessions`;
+    api<SessionSummary[]>("GET", path).then(
+      (list) => setState({ of: workspaceId, list }),
+      () => {},
+    );
+  }, [workspaceId]);
+  useEffect(load, [load, page]);
+  useEffect(() => {
+    const timer = setInterval(load, 10_000);
+    document.addEventListener("visibilitychange", load);
+    return () => {
+      clearInterval(timer);
+      document.removeEventListener("visibilitychange", load);
+    };
+  }, [load]);
+  return state && state.of === workspaceId ? state.list : undefined;
 }
 
-function Home({ me, onSignedOut }: { me: Me; onSignedOut: () => void }) {
+interface ShellProps {
+  me: Me;
+  route: Route;
+  problem?: string;
+  onRead: () => void;
+  onSignedOut: () => void;
+}
+
+/** The navigation, with a page beside it. */
+function Shell({ me, route, problem, onRead, onSignedOut }: ShellProps) {
+  const [chosen, setChosen] = useState(() => localStorage.getItem(CHOSEN));
+  const [isOpen, setOpen] = useState(false);
   const [failed, setFailed] = useState(false);
+  const workspace =
+    me.workspaces.find((w) => w.id === chosen) ?? me.workspaces[0];
+  const choose = useCallback((id: string) => {
+    localStorage.setItem(CHOSEN, id);
+    setChosen(id);
+  }, []);
+  const page = route.page === "session" ? route.id : route.page;
+  const sessions = useSessions(workspace?.id, page);
+  useEffect(() => setOpen(false), [route]);
   const signOut = async () => {
     const r = await fetch("/auth/sign-out", { method: "POST" }).catch(
       () => null,
@@ -112,23 +173,176 @@ function Home({ me, onSignedOut }: { me: Me; onSignedOut: () => void }) {
     if (r?.ok) onSignedOut();
     else setFailed(true);
   };
+  const message = failed
+    ? "Signing out did not work. Please try again."
+    : problem;
   return (
-    <>
-      <div className="row">
-        <p>Signed in as {me.login}</p>
-        <button onClick={() => void signOut()}>Sign out</button>
-      </div>
-      {failed && (
-        <p role="alert">Signing out did not work. Please try again.</p>
-      )}
-      <>
-        {me.workspaces.length === 0 && (
-          <p>You are not in any workspace. Ask an owner to invite you.</p>
+    <div className="app">
+      <nav
+        className={isOpen ? "sidebar open" : "sidebar"}
+        aria-label="Buildmoot"
+        onKeyDown={(e) => e.key === "Escape" && setOpen(false)}
+      >
+        <a {...follow("/")} className="home" aria-label="Buildmoot, home">
+          <Brand />
+        </a>
+        {me.workspaces.length > 1 && (
+          <select
+            aria-label="Workspace"
+            value={workspace?.id}
+            onChange={(e) => {
+              choose(e.target.value);
+              if (route.page === "session") go("/");
+            }}
+          >
+            {me.workspaces.map((w) => (
+              <option key={w.id} value={w.id}>
+                {w.name}
+              </option>
+            ))}
+          </select>
         )}
-        {me.workspaces.map((w) => (
-          <WorkspaceView key={w.id} workspace={w} />
-        ))}
-      </>
-    </>
+        {workspace && (
+          <>
+            <a
+              {...follow("/")}
+              className="entry"
+              aria-current={route.page === "home" ? "page" : undefined}
+            >
+              <Icon name="plus" />
+              New session
+            </a>
+            <a
+              {...follow(settingsPath("repositories"))}
+              className="entry"
+              aria-current={route.page === "settings" ? "page" : undefined}
+            >
+              <Icon name="gear" />
+              Settings
+            </a>
+            <h2>Sessions</h2>
+            <ul>
+              {sessions?.slice(0, 30).map((s) => (
+                <li key={s.id}>
+                  <a
+                    {...follow(sessionPath(s.id))}
+                    className="entry"
+                    title={nameOfSession(s.name)}
+                    aria-current={
+                      route.page === "session" && route.id === s.id
+                        ? "page"
+                        : undefined
+                    }
+                  >
+                    <span className="name">{nameOfSession(s.name)}</span>
+                    {s.waiting > 0 ? (
+                      <span
+                        className="count"
+                        aria-label={`${s.waiting} to review`}
+                        title={`${s.waiting} to review`}
+                      >
+                        {s.waiting}
+                      </span>
+                    ) : (
+                      s.active > 0 && (
+                        <span
+                          className="dot"
+                          role="img"
+                          aria-label="Agents at work"
+                          title="Agents at work"
+                        />
+                      )
+                    )}
+                  </a>
+                </li>
+              ))}
+            </ul>
+          </>
+        )}
+        <SystemProblem />
+        <div className="account">
+          <Avatar name={me.login} />
+          <span className="name">{me.login}</span>
+          <Menu label="Account">
+            <button onClick={() => void signOut()}>Sign out</button>
+          </Menu>
+        </div>
+      </nav>
+      {isOpen && (
+        <button
+          className="shade"
+          aria-label="Close the navigation"
+          onClick={() => setOpen(false)}
+        />
+      )}
+      <MenuContext value={() => setOpen(true)}>
+        <div className="page">
+          {message && (
+            <div role="alert" className="toast">
+              {message}
+              <Action
+                icon="close"
+                look="ghost"
+                aria-label="Close this message"
+                onClick={() => {
+                  setFailed(false);
+                  onRead();
+                }}
+              />
+            </div>
+          )}
+          <Page {...{ me, route, workspace, sessions, choose }} />
+        </div>
+      </MenuContext>
+    </div>
+  );
+}
+
+interface PageProps {
+  me: Me;
+  route: Route;
+  workspace?: Workspace;
+  sessions?: SessionSummary[];
+  choose: (workspaceId: string) => void;
+}
+function Page({ me, route, workspace, sessions, choose }: PageProps) {
+  if (route.page === "session")
+    return (
+      <Session
+        key={route.id}
+        {...{ id: route.id, view: route.view, me }}
+        onWorkspace={choose}
+      />
+    );
+  if (!workspace)
+    return (
+      <main className="content">
+        <PageHeader>
+          <h1>No workspace yet</h1>
+        </PageHeader>
+        <p>You are not in any workspace. Ask an owner to invite you.</p>
+      </main>
+    );
+  if (route.page === "settings")
+    return (
+      <Settings
+        key={workspace.id}
+        {...{ workspace, part: route.part, choosing: CHOOSING }}
+      />
+    );
+  return <Sessions key={workspace.id} {...{ workspace, sessions }} />;
+}
+
+/** Says so when a part of Buildmoot does not work. */
+function SystemProblem() {
+  const parts = Object.entries(useHealth()).filter(
+    ([, state]) => state === "down",
+  );
+  if (!parts.length) return null;
+  return (
+    <p role="status" className="system-problem">
+      <Icon name="alert" />
+      {parts[0]![0]} is not responding
+    </p>
   );
 }

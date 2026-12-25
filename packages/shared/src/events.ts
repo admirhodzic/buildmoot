@@ -1,3 +1,5 @@
+import type { TaskFields } from "./tasks.ts";
+
 export interface Actor {
   type: "person" | "agent" | "system";
   id: string;
@@ -13,18 +15,60 @@ export interface EventPayloads {
     /** The agent drops what it is doing to read this. */
     urgent?: boolean;
   };
+  /** Added at the end of the list. */
+  "task.created": TaskFields & {
+    taskId: string;
+    /** The runs that it had already, when it was made from a request from before there were tasks. */
+    runIds?: string[];
+  };
+  /** Everything the task says now. `version` counts 1, 2, 3… and starts when it is created. */
+  "task.changed": TaskFields & { taskId: string; version: number };
+  /** It now stands in front of the task `before`, or at the end. */
+  "task.moved": { taskId: string; before: string | null };
+  "task.removed": { taskId: string };
+  /** A person allowed these tasks to start, as they were in these versions. */
+  "plan.approved": { tasks: SeenTask[] };
+  /** It starts by itself as soon as the tasks that it waits for are done. "run.requested" follows then. */
+  "task.start_requested": { taskId: string };
+  /** It does not start by itself any more, because a person said so or because of a problem. */
+  "task.start_cancelled": { taskId: string; problem: string | null };
   "run.requested": {
     runId: string;
+    /** Runs from before there were tasks do not say. "task.created" does. */
+    taskId?: string;
+    /** The agent only drafts tasks and changes no code. Such a run has no task of its own. */
+    plan?: boolean;
     repository: string;
     task: string;
+    /** Who does it. Runs from before there were several agents do not say, and were Claude's. */
+    agent?: { id: string; name: string };
     retryOf: string | null;
     /** What the run may cost, in millionths of a dollar. Runs from before there were limits have none. */
     limit?: number;
-    /** The run whose changes this one builds on. */
+    /** Only in old events, like the one of "run.started". */
     continues?: string | null;
+    /** Earlier work on the same task, which this run starts with and improves. */
+    revises?: string;
+    /** What people want to be different about that work. */
+    feedback?: string;
+    /** The ids of the findings that people sent back with it. */
+    findings?: string[];
+    /** Why Buildmoot asked for this by itself, after a person had approved the earlier work. */
+    because?: "conflict" | "checks";
+    /** The work that this run only looks at. Such a run has no task of its own. */
+    reviews?: string;
   };
-  /** The code is in place and the agent begins. */
-  "run.started": { runId: string; commit: string };
+  /** A runner has it. Before that it waits for its turn. */
+  "run.preparing": { runId: string };
+  /** The code is in place and the agent begins. `commit` is where the session's code began. */
+  "run.started": {
+    runId: string;
+    commit: string;
+    /** The run whose work was the newest part of the code that it starts from. */
+    continues?: string | null;
+    /** Files in which the earlier work on this task does not fit the newest code. The agent resolves that. */
+    conflicts?: string[];
+  };
   /** A piece of what the agent wrote. Pieces that follow each other belong together. */
   "run.text": { runId: string; text: string };
   /** Something the agent does, such as a command. Sent again with the same `toolId` when it changes. */
@@ -39,15 +83,37 @@ export interface EventPayloads {
   "run.message_delivered": { runId: string; message: number };
   /** What the run has cost so far, in millionths of a dollar. */
   "run.usage": { runId: string; cost: number };
-  /** The code as it is now, compared with the starting commit. The patch itself is not in the log. */
+  /** What the run has changed so far. The patch itself is not in the log. */
   "run.changed": { runId: string; changes: ChangeCount };
   "run.stop_requested": { runId: string };
   "run.finished": { runId: string } & RunResult &
     Partial<RunCost> & {
       /** Null when the agent's last changes could not be saved. Those of "run.changed" are kept then. */
       changes?: ChangeCount | null;
+      /**
+       * For finished work: "separate" is not part of the session's code before a person approves it.
+       * "included" changed nothing that is not in there already. Before people approved work, "latest"
+       * was the session's newest code. Runs from before that do not say, and were the latest.
+       */
+      code?: CodeState;
+      /** The agent asks people something, and its work may not be complete. */
+      asks?: boolean;
+      /** What is different from the earlier work that it improved. */
+      since?: ChangeCount;
+      /** What a reviewing agent found. */
+      findings?: Finding[];
+      /** How many tasks it drafted. */
+      tasks?: number;
     };
-  /** A person approved the changes of this run and asked for a pull request with them. */
+  /** A person decided that nobody has to do anything about this. `runId` is the review's. */
+  "finding.dismissed": { runId: string; findingId: string };
+  /** A person approved this finished work. It waits for its turn to become part of the session's code. */
+  "work.approved": { runId: string };
+  "work.approval_withdrawn": { runId: string };
+  /** A runner puts it together with the session's code. This can happen again if the runner stops. */
+  "merge.started": { runId: string };
+  "merge.finished": { runId: string } & MergeOutcome;
+  /** A person approved the session's code up to the work of this run, and asked for a pull request. */
   "pull_request.requested": { runId: string; title: string };
   /** The changes are on GitHub, in a new pull request or added to the one the session had open. */
   "pull_request.opened": {
@@ -58,6 +124,34 @@ export interface EventPayloads {
   };
   "pull_request.failed": { runId: string; problem: string };
 }
+export type MergeOutcome =
+  | {
+      /** It is part of the session's code now. */
+      result: "joined";
+      /** Whether the project's check command ran, and succeeded. */
+      checked: boolean;
+      /** All of the session's code compared with `commit`. Null if there was nothing to add. */
+      changes: ChangeCount | null;
+      commit: string | null;
+    }
+  /** The rest did not join, and the session's code stays as it was. */
+  | { result: "conflict"; files: string[] }
+  | { result: "checks"; output: string }
+  | { result: "problem"; problem: string; output?: string };
+
+export interface Finding {
+  id: string;
+  file: string;
+  /** In the file as the reviewed work left it. Null if it is about the whole file. */
+  line: number | null;
+  text: string;
+}
+/** A task in the version that a person saw. */
+export interface SeenTask {
+  taskId: string;
+  version: number;
+}
+export type CodeState = "latest" | "included" | "separate";
 export interface RunResult {
   status: "done" | "stopped" | "failed";
   /** What went wrong, in words for the people in the session. */

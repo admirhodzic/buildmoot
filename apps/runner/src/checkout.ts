@@ -1,5 +1,4 @@
 import { createReadStream } from "node:fs";
-import { Readable } from "node:stream";
 import type { Changes, CheckoutJob } from "@buildmoot/db";
 import { reportError, type Checkout } from "@buildmoot/shared";
 import {
@@ -57,31 +56,6 @@ export async function openRepository(
 /** The starting commit is gone, for example because the branch was rewritten on GitHub. */
 export class StartNotFound extends Error {}
 
-/** Puts back the code as an earlier run left it: its starting commit, with its changes not committed. */
-export async function restoreWork(
-  sandbox: Sandbox,
-  { commit, patch }: { commit: string; patch: Buffer },
-): Promise<void> {
-  const options = { args: [commit], cwd: REPOSITORY };
-  if (await sandbox.exec('git cat-file -e "$1^{commit}"', options))
-    throw new StartNotFound();
-  let output = "";
-  const code = await sandbox.exec(
-    `set -e
-     cat > /tmp/earlier.patch
-     git reset --quiet --hard "$1"
-     if [ -s /tmp/earlier.patch ]; then git apply --index --whitespace=nowarn /tmp/earlier.patch; fi
-     rm /tmp/earlier.patch`,
-    {
-      ...options,
-      input: Readable.from([patch], { objectMode: false }),
-      onOutput: (t) => (output += t),
-    },
-  );
-  if (code !== 0)
-    throw new Error(`The earlier changes do not apply: ${output.slice(-1000)}`);
-}
-
 /** What a setup command left behind is not the agent's work, so Git should not see it as new. */
 export async function ignoreLeftovers(sandbox: Sandbox): Promise<void> {
   await sandbox.exec(
@@ -95,7 +69,7 @@ export class ChangesTooLarge extends Error {}
 const MAX_PATCH = 5 * 1024 * 1024;
 
 /**
- * Everything that differs from the starting commit, except files that Git ignores. While the agent
+ * Everything that differs from a commit or from a tree of files, except files that Git ignores. While the agent
  * works, `isWorking` keeps this apart from its own use of Git: nothing in `.git` changes.
  */
 export async function collectChanges(

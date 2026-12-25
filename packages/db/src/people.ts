@@ -1,5 +1,11 @@
 import { createHash, randomBytes } from "node:crypto";
-import type { Me, Role, WorkspacePerson } from "@buildmoot/shared";
+import {
+  FIRST_AGENTS,
+  type Me,
+  type Role,
+  type WorkspacePerson,
+} from "@buildmoot/shared";
+import { addAgent } from "./agents.ts";
 import { transaction, type Pool, type Transaction } from "./index.ts";
 import { requireOwner } from "./spending.ts";
 
@@ -90,12 +96,14 @@ export function invite(
     await client.query("SELECT pg_advisory_xact_lock(7203452)"); // one invitation at a time
     let id = await findWorkspace(client, workspace);
     const created = !id;
-    id ??= (
-      await client.query<{ id: string }>(
+    if (!id) {
+      const { rows } = await client.query<{ id: string }>(
         "INSERT INTO workspace (name) VALUES ($1) RETURNING id",
         [workspace],
-      )
-    ).rows[0]!.id;
+      );
+      id = rows[0]!.id;
+      for (const agent of FIRST_AGENTS) await addAgent(client, id, agent);
+    }
     const role = await letIn(client, id, account, created ? "owner" : "member");
     return { role, created };
   });

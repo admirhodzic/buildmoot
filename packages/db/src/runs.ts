@@ -1,22 +1,52 @@
-import type {
-  ChangeCount,
-  Actor,
-  EventPayloads,
-  RunCost,
-  RunResult,
+import {
+  taskFrom,
+  type ChangeCount,
+  type Actor,
+  type EventPayloads,
+  type CodeState,
+  type Finding,
+  type Plan,
+  type RunCost,
+  type RunResult,
 } from "@buildmoot/shared";
-import { runCommand, type CommandContext, type Request } from "./events.ts";
-import { transaction, type Pool } from "./index.ts";
+import {
+  clean,
+  runCommand,
+  type CommandContext,
+  type Request,
+} from "./events.ts";
+import { transaction, type Pool, type Transaction } from "./index.ts";
 import { ProjectNotFound, type CheckoutJob } from "./projects.ts";
+import { findWork, withdrawApprovals } from "./merges.ts";
+import { addReview, saveFindings } from "./reviews.ts";
+import {
+  addPlan,
+  addTask,
+  cancelStarts,
+  startWaiting,
+  TaskProblem,
+} from "./tasks.ts";
 
 /** There is no such run in this session, or it cannot be retried. */
 export class RunNotFound extends Error {}
-/** An agent is already waiting or working in this session. */
+/** An agent is already waiting or working on this task, or on a plan for this session. */
 export class RunActive extends Error {}
 /** The run has ended or is about to, so its agent would not get a message any more. */
-export class RunClosed extends Error {}
-/** The workspace has no key for the model yet. */
-export class KeyMissing extends Error {}
+export class RunClosed extends Error {
+  agent: string;
+  constructor(agent: string) {
+    super();
+    this.agent = agent;
+  }
+}
+/** The workspace has no key for the agent's model yet. */
+export class KeyMissing extends Error {
+  provider: string;
+  constructor(provider: string) {
+    super();
+    this.provider = provider;
+  }
+}
 /** The run is over, or it belongs to another runner. Whoever gets this must stop working on it. */
 export class RunEnded extends Error {}
 
@@ -25,53 +55,103 @@ const SYSTEM: Actor = { type: "system", id: "buildmoot" };
 interface NewRun {
   projectId: string | null;
   task: string;
+  /** Null for the workspace's first agent. */
+  agentId: string | null;
   retryOf: string | null;
+  /** The task it belongs to. Null makes a new one from what was asked, unless the agent only plans. */
+  taskId: string | null;
+  isPlan?: boolean;
+  /** The finished work that it only looks at. */
+  reviews?: string | null;
+  /** What people want to be different about the earlier work on this task. A retry has the same. */
+  feedback?: string;
+  findings?: string[];
+  because?: "conflict" | "checks";
+  /** The event that led to it. */
+  causedBy?: number;
 }
 
-async function addRun(
-  { client, append }: CommandContext,
-  sessionId: string,
-  { projectId, task, retryOf }: NewRun,
+export async function addRun(
+  context: CommandContext,
+  { sessionId, actor }: Omit<Request, "key">,
+  { projectId, task, agentId, retryOf, ...rest }: NewRun,
 ): Promise<{ runId: string }> {
-  const active = await client.query(
-    "SELECT FROM run WHERE session_id = $1 AND status IN ('queued', 'running')",
-    [sessionId],
+  const { client, append } = context;
+  const { isPlan = false, reviews = null, findings, because } = rest;
+  const { rows: before } = await client.query<{
+    active: boolean;
+    approved: boolean;
+    revises: string | null;
+    feedback: string | null;
+  }>(
+    `SELECT EXISTS (SELECT FROM run WHERE session_id = $1 AND status IN ('queued', 'running')
+         AND (task_id = $2 OR reviews = $4 OR $3 AND task_id IS NULL AND reviews IS NULL)) AS active,
+       EXISTS (SELECT FROM merge m JOIN run r ON r.id = m.run_id
+         WHERE r.task_id = $2 AND m.status IN ('queued', 'running')) AS approved,
+       (SELECT CASE WHEN NOT combined AND commit_sha IS NOT NULL THEN id END FROM run
+         WHERE task_id = $2 AND status = 'done' ORDER BY request_seq DESC LIMIT 1) AS revises,
+       (SELECT feedback FROM run WHERE id = $5) AS feedback`,
+    [sessionId, rest.taskId, isPlan, reviews, retryOf],
   );
-  if (active.rowCount) throw new RunActive();
+  const { active, approved, revises } = before[0]!;
+  if (active) throw new RunActive();
+  if (approved)
+    throw new TaskProblem(
+      "This work is approved and about to join the session’s code. Take back the approval first.",
+    );
+  const feedback = rest.feedback ?? before[0]!.feedback;
   const { rows } = await client.query<{
     id: string;
     full_name: string;
     limit: number;
+    agent_id: string;
+    name: string;
+    provider: string;
     has_key: boolean;
   }>(
     `SELECT gen_random_uuid() AS id, p.full_name, w.run_limit_micros AS limit,
-       EXISTS (SELECT FROM provider_key k WHERE k.workspace_id = w.id) AS has_key
+       a.id AS agent_id, a.name, a.provider,
+       EXISTS (SELECT FROM provider_key k WHERE k.workspace_id = w.id AND k.provider = a.provider) AS has_key
      FROM project p JOIN session s USING (workspace_id) JOIN workspace w ON w.id = workspace_id
-     WHERE p.id = $1 AND s.id = $2`,
-    [projectId, sessionId],
+       JOIN agent a USING (workspace_id)
+     WHERE p.id = $1 AND s.id = $2 AND ($3::uuid IS NULL OR a.id = $3)
+     ORDER BY a.created_at, a.id LIMIT 1`,
+    [projectId, sessionId, agentId],
   );
   if (!rows[0]) throw new ProjectNotFound();
-  if (!rows[0].has_key) throw new KeyMissing();
+  if (!rows[0].has_key) throw new KeyMissing(rows[0].provider);
   const { id: runId, full_name: repository, limit } = rows[0];
-  // Builds on the newest finished work. What a stopped or failed run left behind is not built on.
-  const previous = await client.query<{ id: string }>(
-    `SELECT id FROM run JOIN run_changes ON run_id = id
-     WHERE session_id = $1 AND project_id = $2 AND status = 'done' AND commit_sha IS NOT NULL
-     ORDER BY request_seq DESC LIMIT 1`,
-    [sessionId, projectId],
+  const agent = { id: rows[0].agent_id, name: rows[0].name };
+  let { taskId, causedBy } = rest;
+  if (!taskId && !isPlan && !reviews) {
+    const nothing = { checks: [], waitsFor: [], files: [] };
+    const fields = {
+      ...taskFrom(clean(task), agent.name),
+      ...{ responsible: actor.id, agentId: agent.id, ...nothing },
+    };
+    // Whoever asks for exactly this has approved it.
+    const options = { isApproved: true };
+    ({ taskId, seq: causedBy } = await addTask(
+      ...([context, sessionId, actor, fields, options] as const),
+    ));
+  }
+  const seq = await append(
+    "run.requested",
+    {
+      ...{ runId, ...(taskId && { taskId }), ...(isPlan && { plan: true }) },
+      ...{ repository, task, agent, retryOf, limit },
+      ...{ ...(revises && { revises }), ...(feedback && { feedback }) },
+      ...{ ...(findings?.length && { findings }), ...(because && { because }) },
+      ...(reviews && { reviews }),
+    },
+    causedBy,
+    actor,
   );
-  const continues = previous.rows[0]?.id ?? null;
-  const seq = await append("run.requested", {
-    runId,
-    repository,
-    task,
-    retryOf,
-    limit,
-    continues,
-  });
   await client.query(
-    `INSERT INTO run (id, session_id, project_id, task, retry_of, request_seq, limit_micros, continues)
-     VALUES ($1, $2, $3, $4, $5, $6, $7, $8)`,
+    `INSERT INTO run (id, session_id, project_id, task, retry_of, request_seq, limit_micros,
+       agent_id, agent_name, agent_kind, provider, model, instructions, task_id, revises, feedback, reviews)
+     SELECT $1, $2, $3, $4, $5, $6, $7, id, name, kind, provider, model, instructions, $9, $10, $11, $12
+     FROM agent WHERE id = $8`,
     [
       runId,
       sessionId,
@@ -80,26 +160,46 @@ async function addRun(
       retryOf,
       seq,
       limit,
-      continues,
+      agent.id,
+      taskId,
+      ...[revises, feedback && clean(feedback), reviews],
     ],
   );
   return { runId };
 }
 
-/** Asks an agent to do a task on a project of the session's workspace. */
+/** Asks an agent to do a task on a project of the session's workspace. Without `agentId`, its first agent. */
 export function startRun(
   pool: Pool,
   request: Request,
   projectId: string,
   task: string,
+  agentId: string | null = null,
 ): Promise<{ runId: string }> {
-  const command = { ...request, name: "startRun", input: { projectId, task } };
+  const input = { projectId, task, ...(agentId && { agentId }) };
+  const command = { ...request, name: "startRun", input };
+  const run = { projectId, task, agentId, retryOf: null, taskId: null };
+  return runCommand(pool, command, (context) => addRun(context, request, run));
+}
+
+/** Asks an agent to draft tasks for the session's goal. `text` is what it should know besides that. */
+export function startPlan(
+  pool: Pool,
+  request: Request,
+  projectId: string,
+  agentId: string,
+  text: string,
+): Promise<{ runId: string }> {
+  const input = { projectId, agentId, text };
+  const command = { ...request, name: "startPlan", input };
+  const task = text.trim() || "Draft a plan for the goal of this session.";
+  const run = { projectId, agentId, task, retryOf: null, taskId: null };
   return runCommand(pool, command, (context) =>
-    addRun(context, request.sessionId, { projectId, task, retryOf: null }),
+    addRun(context, request, { ...run, isPlan: true }),
   );
 }
 
-/** Starts a run again from where it began, on a new copy of the code. */
+/** Starts the newest run of a task again, with the same agent on a new copy of the code. */
 export function retryRun(
   pool: Pool,
   request: Request,
@@ -108,12 +208,14 @@ export function retryRun(
   const command = { ...request, name: "retryRun", input: { runId } };
   return runCommand(pool, command, async (context) => {
     const { rows } = await context.client.query<Omit<NewRun, "retryOf">>(
-      `SELECT project_id AS "projectId", task FROM run
-       WHERE id = $1 AND session_id = $2 AND status IN ('stopped', 'failed')`,
+      `SELECT project_id AS "projectId", task, agent_id AS "agentId", task_id AS "taskId", reviews,
+         task_id IS NULL AND reviews IS NULL AS "isPlan" FROM run r WHERE id = $1 AND session_id = $2 AND status IN ('stopped', 'failed') AND NOT EXISTS (
+         SELECT FROM run n WHERE n.session_id = $2 AND n.task_id IS NOT DISTINCT FROM r.task_id AND n.reviews IS NOT DISTINCT FROM r.reviews
+           AND n.request_seq > r.request_seq)`,
       [runId, request.sessionId],
     );
     if (!rows[0]) throw new RunNotFound();
-    return addRun(context, request.sessionId, { ...rows[0], retryOf: runId });
+    return addRun(context, request, { ...rows[0], retryOf: runId });
   });
 }
 
@@ -124,35 +226,59 @@ export function stopRun(
   runId: string,
 ): Promise<object> {
   const command = { ...request, name: "stopRun", input: { runId } };
-  return runCommand(pool, command, async ({ client, append }) => {
-    const { rows } = await client.query<{
-      status: string;
-      stop_requested: boolean;
-    }>(
-      "SELECT status, stop_requested FROM run WHERE id = $1 AND session_id = $2 FOR UPDATE",
+  return runCommand(pool, command, async (context) => {
+    const { rows } = await context.client.query<StoppableRun>(
+      `SELECT id, status, stop_requested FROM run WHERE id = $1 AND session_id = $2 FOR UPDATE`,
       [runId, request.sessionId],
     );
-    const run = rows[0];
-    if (!run) throw new RunNotFound();
-    if (run.status === "queued") {
-      const seq = await append("run.stop_requested", { runId });
-      await append(
-        "run.finished",
-        { runId, status: "stopped", problem: null },
-        seq,
-      );
-      await client.query(
-        "UPDATE run SET status = 'stopped', finished_at = now() WHERE id = $1",
-        [runId],
-      );
-    } else if (run.status === "running" && !run.stop_requested) {
-      await append("run.stop_requested", { runId });
-      await client.query("UPDATE run SET stop_requested = true WHERE id = $1", [
-        runId,
-      ]);
-    }
+    if (!rows[0]) throw new RunNotFound();
+    await stop(context, rows[0]);
     return {}; // stopping a run that has ended is not a mistake
   });
+}
+
+/** Stops every run of a session. Nothing starts or joins by itself any more, so approvals are taken back. */
+export function stopAllRuns(pool: Pool, request: Request): Promise<object> {
+  const command = { ...request, name: "stopAllRuns", input: {} };
+  return runCommand(pool, command, async (context) => {
+    await cancelStarts(context, request.sessionId);
+    await withdrawApprovals(context, request.sessionId);
+    const { rows } = await context.client.query<StoppableRun>(
+      `SELECT id, status, stop_requested FROM run
+       WHERE session_id = $1 AND status IN ('queued', 'running') ORDER BY request_seq FOR UPDATE`,
+      [request.sessionId],
+    );
+    for (const run of rows) await stop(context, run);
+    return {};
+  });
+}
+
+interface StoppableRun {
+  id: string;
+  status: string;
+  stop_requested: boolean;
+}
+async function stop(
+  { client, append }: CommandContext,
+  { id: runId, status, stop_requested }: StoppableRun,
+): Promise<void> {
+  if (status === "queued") {
+    const seq = await append("run.stop_requested", { runId });
+    await append(
+      "run.finished",
+      { runId, status: "stopped", problem: null },
+      seq,
+    );
+    await client.query(
+      "UPDATE run SET status = 'stopped', finished_at = now() WHERE id = $1",
+      [runId],
+    );
+  } else if (status === "running" && !stop_requested) {
+    await append("run.stop_requested", { runId });
+    await client.query("UPDATE run SET stop_requested = true WHERE id = $1", [
+      runId,
+    ]);
+  }
 }
 
 /** Sends a message to the agent that does this run. Anyone in the session can. */
@@ -166,13 +292,17 @@ export function sendToRun(
   const input = { runId, text, urgent };
   const command = { ...request, name: "sendToRun", input };
   return runCommand(pool, command, async ({ client, append }) => {
-    const { rows } = await client.query<{ request_seq: number; open: boolean }>(
-      `SELECT request_seq, takes_messages AND NOT stop_requested AND status IN ('queued', 'running') AS open
+    const { rows } = await client.query<{
+      request_seq: number;
+      agent_name: string;
+      open: boolean;
+    }>(
+      `SELECT request_seq, agent_name, takes_messages AND NOT stop_requested AND status IN ('queued', 'running') AS open
        FROM run WHERE id = $1 AND session_id = $2`,
       [runId, request.sessionId],
     );
     if (!rows[0]) throw new RunNotFound();
-    if (!rows[0].open) throw new RunClosed();
+    if (!rows[0].open) throw new RunClosed(rows[0].agent_name);
     return { seq: await append("message.posted", input, rows[0].request_seq) };
   });
 }
@@ -181,35 +311,81 @@ export interface RunJob extends CheckoutJob {
   sessionId: string;
   requestSeq: number;
   task: string;
+  /** The agent only drafts tasks. Nothing it does to the code is saved. */
+  isPlan: boolean;
   /** The name of the person who asked for it. */
   owner: string;
   /** What it may cost, in millionths of a dollar. */
   limit: number;
-  /** The run whose changes this one builds on. */
+  /** The session's code when it began, which it starts from. Null if nothing has joined yet. */
+  base: string | null;
+  /** The run whose work joined last before that. */
   continues: string | null;
+  /** Earlier work on the same task that it starts with, and what people want to be different. */
+  revises: string | null;
+  feedback: string | null;
+  /** The finished work that the agent only looks at. */
+  reviews: string | null;
+  /** Has to succeed before the work can join the session's code. */
+  checkCommand: string;
+  /** Who does it, as it was when the run was requested. */
+  agent: RunningAgent;
+}
+
+export interface RunningAgent {
+  id: string;
+  name: string;
+  /** The program that does the work, as the runner knows it. */
+  kind: string;
+  provider: string;
+  /** Null for the model that the server's operator chose. */
+  model: string | null;
+  instructions: string;
 }
 
 export interface Changes extends ChangeCount {
   patch: Buffer;
+  /** Only what is different from the earlier work on the same task. */
+  since?: ChangeCount & { patch: Buffer };
 }
 
-/** For runners. Takes the oldest waiting run, or returns null. Two runners never get the same one. */
-export async function claimRun(
-  pool: Pool,
+/** How many runs of a workspace can work at the same time. The others wait for their turn. */
+export const RUNS_PER_WORKSPACE = 3;
+
+/**
+ * For runners. Takes the oldest waiting run whose workspace has room for it, or returns null. It starts
+ * from the session's newest code. Two runners never get the same one.
+ */
+export function claimRun(pool: Pool, runnerId: string): Promise<RunJob | null> {
+  return transaction(pool, (client) => claim(client, runnerId));
+}
+async function claim(
+  client: Transaction,
   runnerId: string,
 ): Promise<RunJob | null> {
-  const { rows } = await pool.query<RunJob>(
-    `UPDATE run r SET status = 'running', runner_id = $1, started_at = now()
+  // One claim after another. Otherwise two of them could both see room for one more.
+  await client.query("SELECT pg_advisory_xact_lock(hashtext('claimRun'))");
+  const { rows } = await client.query<RunJob>(
+    `UPDATE run r SET status = 'running', runner_id = $1, started_at = now(), base_step = (
+       SELECT step_id FROM session_code c WHERE c.session_id = r.session_id AND c.project_id = r.project_id)
      FROM project p
      WHERE p.id = r.project_id AND r.id = (
-       SELECT id FROM run WHERE status = 'queued' AND project_id IS NOT NULL
-       ORDER BY created_at LIMIT 1 FOR UPDATE SKIP LOCKED)
+       SELECT q.id FROM run q JOIN session s ON s.id = q.session_id
+       WHERE q.status = 'queued' AND q.project_id IS NOT NULL AND $2 > (
+         SELECT count(*) FROM run b JOIN session bs ON bs.id = b.session_id
+         WHERE b.status = 'running' AND bs.workspace_id = s.workspace_id)
+       ORDER BY q.created_at LIMIT 1 FOR UPDATE OF q SKIP LOCKED)
      RETURNING r.id, r.session_id AS "sessionId", r.request_seq AS "requestSeq", r.task,
+       r.task_id IS NULL AND r.reviews IS NULL AS "isPlan", r.reviews, r.revises, r.feedback,
        (SELECT login FROM event e JOIN person ON person.id::text = e.actor_id
         WHERE e.session_id = r.session_id AND e.seq = r.request_seq) AS owner,
-       r.limit_micros AS "limit", r.continues, p.github_id::float8 AS "githubId", p.installation_id::float8 AS "installationId",
-       p.full_name AS "fullName", p.default_branch AS "defaultBranch", p.setup_command AS "setupCommand"`,
-    [runnerId],
+       r.limit_micros AS "limit", r.base_step AS base,
+       (SELECT run_id FROM code_step WHERE id = r.base_step) AS continues, json_build_object('id', r.agent_id, 'name', r.agent_name,
+         'kind', r.agent_kind, 'provider', r.provider, 'model', r.model, 'instructions', r.instructions) AS agent,
+       p.github_id::float8 AS "githubId", p.installation_id::float8 AS "installationId",
+       p.full_name AS "fullName", p.default_branch AS "defaultBranch",
+       p.setup_command AS "setupCommand", p.check_command AS "checkCommand"`,
+    [runnerId, RUNS_PER_WORKSPACE],
   );
   return rows[0] ?? null;
 }
@@ -257,6 +433,7 @@ export async function failAbandonedRuns(pool: Pool): Promise<void> {
 }
 
 type ProgressType =
+  | "run.preparing"
   | "run.started"
   | "run.text"
   | "run.tool"
@@ -269,7 +446,7 @@ type Progress = {
 const agent = (job: RunJob, runnerId: string, step: number) => ({
   sessionId: job.sessionId,
   key: `run:${job.id}:${step}`,
-  actor: { type: "agent", id: "claude" } as Actor,
+  actor: { type: "agent", id: job.agent.id } as Actor,
   name: "runProgress",
   input: { runnerId },
 });
@@ -310,8 +487,10 @@ export async function recordProgress(
   await runCommand(pool, agent(job, runnerId, step), work);
 }
 
-const SAVE_CHANGES = `INSERT INTO run_changes (run_id, patch) VALUES ($1, $2)
-  ON CONFLICT (run_id) DO UPDATE SET patch = excluded.patch`;
+// Not for a run that only plans or reviews, whatever its runner says.
+const SAVE_CHANGES = `INSERT INTO run_changes (run_id, patch, since)
+  SELECT id, $2, $3 FROM run WHERE id = $1 AND task_id IS NOT NULL
+  ON CONFLICT (run_id) DO UPDATE SET patch = excluded.patch, since = excluded.since`;
 
 /** Replaces what is saved of the agent's changes while it works, and tells everyone. */
 export async function recordChanges(
@@ -319,7 +498,7 @@ export async function recordChanges(
   runnerId: string,
   job: RunJob,
   step: number,
-  { patch, ...changes }: Changes,
+  { patch, since: _, ...changes }: Changes,
 ): Promise<void> {
   const work = async ({ client, append }: CommandContext) => {
     const mine = await client.query(`${IS_MINE} FOR UPDATE`, [
@@ -327,11 +506,38 @@ export async function recordChanges(
       runnerId,
     ]);
     if (!mine.rowCount) throw new RunEnded();
-    await client.query(SAVE_CHANGES, [job.id, patch]);
+    await client.query(SAVE_CHANGES, [job.id, patch, null]);
     await append("run.changed", { runId: job.id, changes }, job.requestSeq);
     return {};
   };
   await runCommand(pool, agent(job, runnerId, step), work);
+}
+
+/** Asks for a review of work that is just finished, if the project wants that. Whoever started the work did. */
+async function reviewByItself(
+  context: CommandContext,
+  { id, sessionId, requestSeq }: RunJob,
+  causedBy: number,
+): Promise<void> {
+  const { client } = context;
+  const { rows } = await client.query<{ person: string }>(
+    `SELECT e.actor_id AS person FROM run r JOIN project p ON p.id = r.project_id AND p.auto_review
+     JOIN event e ON e.session_id = r.session_id AND e.seq = $2 AND e.actor_type = 'person' WHERE r.id = $1`,
+    [id, requestSeq],
+  );
+  if (!rows[0]) return;
+  const request = {
+    sessionId,
+    actor: { type: "person", id: rows[0].person } as const,
+  };
+  const work = await findWork(client, sessionId, id);
+  await addReview(context, request, id, work, causedBy).catch(
+    (error: unknown) => {
+      // Found out before anything is written. People can still decide without a review.
+      if (!(error instanceof KeyMissing || error instanceof ProjectNotFound))
+        throw error;
+    },
+  );
 }
 
 export async function finishRun(
@@ -339,43 +545,88 @@ export async function finishRun(
   runnerId: string,
   job: RunJob,
   step: number,
-  { changes, ...result }: RunResult & RunCost & { changes: Changes | null },
-): Promise<void> {
-  await runCommand(
-    pool,
-    agent(job, runnerId, step),
-    async ({ client, append }) => {
-      const { rowCount } = await client.query(
-        `UPDATE run SET status = $3, finished_at = now(), cost_micros = $4, sandbox_seconds = $5
-         WHERE id = $1 AND runner_id = $2 AND status = 'running'`,
-        [job.id, runnerId, result.status, result.cost, result.sandboxSeconds],
-      );
-      if (!rowCount) throw new RunEnded();
-      let count: ChangeCount | null = null;
-      if (changes) {
-        const { patch, ...rest } = changes;
-        count = rest;
-        await client.query(SAVE_CHANGES, [job.id, patch]);
-      }
-      await append(
-        "run.finished",
-        { runId: job.id, ...result, changes: count },
-        job.requestSeq,
-      );
-      return {};
+  {
+    changes,
+    plan,
+    asks,
+    findings,
+    ...result
+  }: RunResult &
+    RunCost & {
+      changes: Changes | null;
+      plan?: Plan | null;
+      /** The agent ended with a question to people. */
+      asks?: boolean;
+      /** What a reviewer found. */
+      findings?: Finding[] | null;
     },
-  );
+): Promise<void> {
+  await runCommand(pool, agent(job, runnerId, step), async (context) => {
+    const { client, append } = context;
+    const { rows } = await client.query<{ stop_requested: boolean }>(
+      `UPDATE run SET status = $3, finished_at = now(), cost_micros = $4, sandbox_seconds = $5
+         WHERE id = $1 AND runner_id = $2 AND status = 'running' RETURNING stop_requested`,
+      [job.id, runnerId, result.status, result.cost, result.sandboxSeconds],
+    );
+    if (!rows[0]) throw new RunEnded();
+    let count: ChangeCount | null = null;
+    let since: ChangeCount | undefined;
+    if (changes) {
+      const { patch, since: news, ...rest } = changes;
+      count = rest;
+      if (news)
+        since = { files: news.files, added: news.added, removed: news.removed };
+      await client.query(SAVE_CHANGES, [job.id, patch, news?.patch ?? null]);
+    }
+    const { actor } = agent(job, runnerId, step);
+    if (plan)
+      await addPlan(context, job.sessionId, actor, job.requestSeq, plan);
+    const made = {
+      ...(plan && { tasks: plan.tasks.length }),
+      ...(findings && {
+        findings: await saveFindings(context, job.id, findings),
+      }),
+    };
+    // What changed something, or asks something, is only done once a person says so.
+    let code: CodeState | undefined;
+    if (result.status === "done" && !job.isPlan && !job.reviews)
+      code = changes?.patch.length ? "separate" : "included";
+    const isOver = code === "included" && !asks;
+    if (isOver)
+      await client.query("UPDATE run SET combined = true WHERE id = $1", [
+        job.id,
+      ]);
+
+    const seq = await append(
+      "run.finished",
+      {
+        ...{ runId: job.id, ...result, changes: count },
+        ...{ ...(code && { code }), ...(asks && { asks }), ...made },
+        ...(since && { since }),
+      },
+      job.requestSeq,
+    );
+    if (isOver) await startWaiting(context, job.sessionId, seq);
+    if (code === "separate" && !asks && !rows[0].stop_requested)
+      await reviewByItself(context, job, seq);
+    return {};
+  });
 }
 
 /** One thing that was said in a session, for an agent to read. */
 export interface Said {
   seq: number;
-  /** A person's name, or null for the agent. */
+  /** A person's name, or null when an agent said it. */
   from: string | null;
-  isForAgent: boolean;
+  /** The agent that said it or that it was for. Null for what people said to each other. */
+  agent: string | null;
+  /** Whether that is the agent that reads this now. */
+  isReader: boolean;
   text: string;
   /** How the agent's run ended, when this is its answer. */
   status: RunResult["status"] | null;
+  /** Whether what that run did is in the code that the reader starts from. */
+  isInCode: boolean;
 }
 
 /** The run that this one tries again, the one before that, and so on. */
@@ -402,7 +653,7 @@ export async function readRetriedMessages(
 }
 
 /**
- * What people and the agent said before this run, oldest first. Leaves out what readRetriedMessages
+ * What people and agents said before this run, oldest first. Leaves out what readRetriedMessages
  * returns. Reaches back 100 entries at most.
  */
 export async function readConversation(
@@ -410,11 +661,19 @@ export async function readConversation(
   job: RunJob,
 ): Promise<Said[]> {
   const { rows } = await pool.query<Said>(
-    `${RETRIED} SELECT e.seq, p.login AS "from",
-       e.type = 'run.requested' OR e.payload ? 'runId' AND e.type = 'message.posted' AS "isForAgent",
+    `${RETRIED}, step AS (
+       SELECT * FROM code_step WHERE id = $5::uuid
+       UNION ALL SELECT s.* FROM code_step s JOIN step ON s.id = step.previous),
+     code AS (
+       SELECT run_id AS id FROM step UNION SELECT unnest($6::uuid[])
+       UNION SELECT r.revises FROM run r JOIN code ON r.id = code.id)
+     SELECT e.seq, p.login AS "from",
+       r.agent_name AS agent, coalesce(r.agent_id = $4, false) AS "isReader",
        CASE WHEN e.type = 'run.finished' THEN e.payload->>'status' END AS status,
+       coalesce(r.task_id IS NULL OR NOT e.payload ? 'code' OR e.payload->>'code' = 'included'
+         OR r.id IN (SELECT id FROM code WHERE id IS NOT NULL), true) AS "isInCode",
        coalesce(CASE e.type
-         WHEN 'run.requested' THEN e.payload->>'task'
+         WHEN 'run.requested' THEN coalesce(e.payload->>'feedback', e.payload->>'task')
          WHEN 'message.posted' THEN e.payload->>'text'
          ELSE (SELECT string_agg(t.payload->>'text', '' ORDER BY t.seq) FROM event t
            WHERE t.session_id = e.session_id AND t.type = 'run.text' AND t.seq < e.seq
@@ -423,11 +682,15 @@ export async function readConversation(
                AND o.type = 'run.tool' AND o.payload->>'runId' = e.payload->>'runId'))
        END, '') AS text
      FROM event e LEFT JOIN person p ON e.actor_type = 'person' AND p.id::text = e.actor_id
+       LEFT JOIN run r ON r.id::text = e.payload->>'runId'
      WHERE e.session_id = $1 AND e.seq < $2 AND e.type IN ('message.posted', 'run.requested', 'run.finished')
        AND NOT (e.type = 'message.posted' AND coalesce(e.payload->>'runId' IN (
          SELECT id::text FROM retried WHERE id IS NOT NULL), false))
      ORDER BY e.seq DESC LIMIT 100`,
-    [job.sessionId, job.requestSeq, job.id],
+    [
+      ...[job.sessionId, job.requestSeq, job.id, job.agent.id, job.base],
+      [job.revises, job.reviews].filter(Boolean),
+    ],
   );
   return rows.reverse();
 }
@@ -480,33 +743,24 @@ export function closeRun(
   });
 }
 
-/** For runners. Where the code of an earlier run started, and what was changed since. */
-export async function readFinishedWork(
-  pool: Pool,
-  runId: string,
-): Promise<{ commit: string; patch: Buffer }> {
-  const { rows } = await pool.query<{ commit: string; patch: Buffer }>(
-    "SELECT commit_sha AS commit, patch FROM run JOIN run_changes ON run_id = id WHERE id = $1",
-    [runId],
-  );
-  if (!rows[0]) throw new RunNotFound();
-  return rows[0];
-}
-
-/** The changes of a run as a Git patch, for someone in its workspace. */
+/**
+ * The changes of a run as a Git patch, for someone in its workspace. With `onlySince`, those that came
+ * after the earlier work on the same task.
+ */
 export async function readChanges(
   pool: Pool,
   personId: string,
   sessionId: string,
   runId: string,
+  onlySince = false,
 ): Promise<Buffer> {
-  const { rows } = await pool.query<{ patch: Buffer }>(
-    `SELECT patch FROM run_changes JOIN run r ON r.id = run_id JOIN session s ON s.id = r.session_id
+  const { rows } = await pool.query<{ patch: Buffer | null }>(
+    `SELECT CASE WHEN $4 THEN since ELSE patch END AS patch FROM run_changes JOIN run r ON r.id = run_id JOIN session s ON s.id = r.session_id
      JOIN member m ON m.workspace_id = s.workspace_id AND m.person_id = $1
      WHERE s.id = $2 AND r.id = $3`,
-    [personId, sessionId, runId],
+    [personId, sessionId, runId, onlySince],
   );
-  if (!rows[0]) throw new RunNotFound();
+  if (!rows[0]?.patch) throw new RunNotFound();
   return rows[0].patch;
 }
 

@@ -1,3 +1,5 @@
+import type { Agent } from "./agents.ts";
+
 export type Role = "owner" | "member";
 
 export interface Workspace {
@@ -24,16 +26,34 @@ export interface Me {
 }
 
 /** What `GET /api/sessions/:id` returns. */
-export interface SessionDetails extends SessionSummary {
+export interface SessionDetails extends Pick<
+  SessionSummary,
+  "id" | "createdAt"
+> {
+  /** Empty for a chat. */
+  goal: string;
   workspace: Workspace;
   /** The names of everyone who is in the workspace or did something in the session, by their id. */
   people: Record<string, string>;
+  /** The ids of those who are in the workspace now. */
+  members: string[];
+  /** The agents of the workspace, oldest first. */
+  agents: Agent[];
   /** The repository of the newest run, unless it was disconnected. */
   projectId: string | null;
 }
 
 export interface SessionSummary {
   id: string;
-  goal: string;
+  /** Its goal, or how a chat began. Empty for a chat in which nobody has written yet. */
+  name: string;
   createdAt: string;
+  /** When something last happened in it. */
+  changedAt: string;
+  /** How many tasks it has, how many are done, and how many wait for a person to approve their work. */
+  tasks: number;
+  done: number;
+  waiting: number;
+  /** How many agents are at work or wait for their turn. */
+  active: number;
 }

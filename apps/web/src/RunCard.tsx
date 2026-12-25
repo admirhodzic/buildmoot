@@ -1,118 +1,205 @@
 import { useState } from "react";
 import { dollars } from "@buildmoot/shared";
-import { Changes } from "./Changes.tsx";
-import type { Publication, Run, Tool } from "./conversation.ts";
-import { PullRequest } from "./PullRequest.tsx";
+import { Diffstat } from "./Changes.tsx";
+import { useSession } from "./context.ts";
+import { workOf, type Run, type Tool } from "./conversation.ts";
+import { Icon } from "./icons.tsx";
+import { follow, sessionPath } from "./navigation.ts";
+import { nameOf } from "./recipient.ts";
 import { AgentText } from "./Text.tsx";
+import {
+  Action,
+  Avatar,
+  duration,
+  Pill,
+  plural,
+  Time,
+  type Tone,
+} from "./ui.tsx";
 
-function statusOf({ end, stoppedBy, commit }: Run, people: People): string {
-  const by = stoppedBy ? ` by ${people[stoppedBy] ?? "someone"}` : "";
+/** How a run itself stands, whatever people make of its work. */
+export function statusOf(
+  { end, stopping, commit, isTaken }: Run,
+  isShort = false,
+): [string, Tone] {
+  if (end?.status === "done") return ["Finished", "good"];
   if (end)
-    return { done: "Done", stopped: `Stopped${by}`, failed: "Failed" }[
-      end.status
-    ];
-  if (by) return `Being stopped${by}…`;
-  return commit ? "Working…" : "Preparing the sandbox…";
+    return end.status === "failed" ? ["Failed", "bad"] : ["Stopped", "quiet"];
+  if (stopping) return ["Stopping…", "busy"];
+  if (!isTaken)
+    return [isShort ? "In line" : "Waiting for a free place", "busy"];
+  return [
+    commit ? "Working" : isShort ? "Starting" : "Preparing the sandbox",
+    "busy",
+  ];
 }
 
-const duration = (seconds: number) =>
-  seconds < 60
-    ? `${seconds} s`
-    : `${Math.floor(seconds / 60)} min ${seconds % 60} s`;
-
-type People = Record<string, string>;
-interface RunCardProps {
-  sessionId: string;
-  run: Run;
-  /** Names by id. */
-  people: People;
-  isLatest: boolean;
-  /** The newest pull request of the session. */
-  pullRequest?: Publication;
-  onRetry?: () => void;
-}
-
-/** One run. Its steps are shown while it works, and folded away once it has ended. */
-export function RunCard({
-  sessionId,
-  run,
-  people,
-  isLatest,
-  pullRequest,
-  onRetry,
-}: RunCardProps) {
-  const { end, steps, answer } = run;
-  const status = statusOf(run, people);
-  const [choice, setChoice] = useState<boolean | null>(null);
-  const isOpen = choice ?? !end;
-  const stepsId = `steps-${run.runId}`;
+/** One run in the conversation. What came of it is on the page of its task. */
+export function RunCard({ run }: { run: Run }) {
+  const session = useSession();
+  const { list, details } = session;
+  const { end, answer, agent } = run;
+  const [status, tone] = statusOf(run);
+  const reviewed =
+    run.reviews &&
+    session.conversation.runs.find((r) => r.runId === run.reviews);
+  const taskId = reviewed ? reviewed.taskId : run.taskId;
+  const work = workOf(run);
+  const isWaiting = work === "review" || work === "asks";
   return (
-    <article className="run" aria-label={`Claude: ${status}`}>
-      <div className="row">
-        <span className="run-status">
-          <strong>Claude</strong>{" "}
-          <span
-            role="status"
-            data-state={end && (end.status === "done" ? "ready" : end.status)}
-          >
-            {status}
-          </span>
-        </span>
-        <button
-          aria-expanded={isOpen}
-          aria-controls={stepsId}
-          onClick={() => setChoice(!isOpen)}
-        >
-          {isOpen ? "Hide steps" : `Show steps (${steps.length})`}
-        </button>
-      </div>
-      <div id={stepsId} className="steps" hidden={!isOpen}>
-        {steps.length === 0 && <p>{end ? "No steps." : "No steps yet."}</p>}
-        {steps.map((step, i) =>
-          typeof step === "string" ? (
-            <AgentText key={i} text={step} />
+    <article className="run-card" aria-label={`${agent}: ${status}`}>
+      <Avatar name={agent} isAgent />
+      <div>
+        <p className="author">
+          <strong>{agent}</strong>
+          {reviewed ? (
+            <span>
+              {end ? "reviewed" : "is reviewing"}{" "}
+              <a
+                {...follow(
+                  sessionPath(details.id, { name: "task", id: taskId! }),
+                )}
+              >
+                {nameOf(reviewed, list.tasks)}
+              </a>
+            </span>
           ) : (
-            <ToolStep
-              key={step.toolId}
-              tool={step}
-              isOver={end !== undefined}
-            />
-          ),
-        )}
-      </div>
-      {answer && <AgentText text={answer} />}
-      {end?.problem && (
-        <p role="alert" className="text">
-          {end.problem}
+            <span>{run.plan ? "drafts a plan" : nameOf(run, list.tasks)}</span>
+          )}
+          <Time at={run.at} />
         </p>
-      )}
-      <Changes sessionId={sessionId} run={run} startsOpen={isLatest} />
-      <PullRequest {...{ sessionId, run, people }} current={pullRequest} />
-      <p className="help">
-        Owner: {people[run.by] ?? "someone"} · {run.repository}
-        {run.commit && ` from ${run.commit.slice(0, 7)}`}
-        {run.continues && " with the earlier changes"}
-        {` · ${dollars(run.cost)}`}
-        {run.limit !== undefined && ` of ${dollars(run.limit)}`}
-        {end?.sandboxSeconds !== undefined &&
-          ` · ${duration(end.sandboxSeconds)} in the sandbox`}
-      </p>
-      {onRetry && (
-        <div className="buttons">
-          <button onClick={onRetry}>Retry</button>
+        <Steps run={run} />
+        {answer && <AgentText text={answer} />}
+        {end?.problem && (
+          <p role="alert" className="text">
+            {end.problem}
+          </p>
+        )}
+        {run.plan && end?.status === "done" && (
+          <p>
+            {end.tasks
+              ? `Drafted ${plural(end.tasks, "task")}. Nothing starts before a person approves the plan.`
+              : "No tasks were drafted. To answer, ask for a plan again and say what the agent should know."}
+          </p>
+        )}
+        {reviewed && end?.status === "done" && (
+          <p>
+            {run.findings.length
+              ? `Found ${plural(run.findings.length, "problem")}.`
+              : "Found no problems."}
+          </p>
+        )}
+        <div className="run-foot">
+          <span role="status">
+            <Pill tone={tone}>{status}</Pill>
+          </span>
+          {!run.reviews && !run.plan && run.changes && (
+            <Diffstat changes={run.changes} />
+          )}
+          <Facts run={run} />
+          <span className="space" />
+          {run.canRetry && (
+            <Action onClick={() => session.send(`runs/${run.runId}/retry`)}>
+              Try again
+            </Action>
+          )}
+          {!end && !run.stopping && !run.reviews && (
+            <Action look="ghost" onClick={() => session.writeTo(run)}>
+              Message
+            </Action>
+          )}
+          {!end && (
+            <Action
+              look="ghost"
+              disabled={run.stopping}
+              onClick={() => session.send(`runs/${run.runId}/stop`)}
+            >
+              Stop
+            </Action>
+          )}
+          {run.plan && end?.status === "done" && Boolean(end.tasks) && (
+            <Action onClick={() => session.show({ name: "tasks" })}>
+              Look at the plan
+            </Action>
+          )}
+          {taskId && end && !run.plan && (
+            <Action
+              look={isWaiting ? "primary" : "plain"}
+              onClick={() => session.show({ name: "task", id: taskId })}
+            >
+              {isWaiting
+                ? work === "asks"
+                  ? "Answer"
+                  : "Review work"
+                : "Open task"}
+            </Action>
+          )}
         </div>
-      )}
+      </div>
     </article>
   );
 }
 
-function ToolStep({ tool, isOver }: { tool: Tool; isOver: boolean }) {
+/** What a run cost and how long it took. */
+export const Facts = ({ run: { cost, limit, end } }: { run: Run }) => (
+  <span
+    className="help"
+    title={limit === undefined ? undefined : `Limit: ${dollars(limit)}`}
+  >
+    {dollars(cost)}
+    {end?.sandboxSeconds !== undefined && ` · ${duration(end.sandboxSeconds)}`}
+  </span>
+);
+
+/** How many steps are shown without asking while the agent works. */
+const LATEST = 3;
+
+/** What the agent does. Only the latest steps while it works, and none after that, unless asked for. */
+export function Steps({ run: { steps, end } }: { run: Run }) {
+  const [isOpen, setOpen] = useState(false);
+  if (!steps.length) return null;
+  const shown = isOpen ? steps : end ? [] : steps.slice(-LATEST);
+  const hidden = steps.length - shown.length;
+  const first = steps.length - shown.length;
   return (
-    <details>
-      <summary data-state={tool.status}>
+    <div className="steps">
+      {(hidden > 0 || isOpen) && (
+        <button
+          className="link"
+          aria-expanded={isOpen}
+          onClick={() => setOpen(!isOpen)}
+        >
+          {isOpen
+            ? "Hide steps"
+            : shown.length
+              ? `Show ${plural(hidden, "earlier step")}`
+              : `Show ${plural(steps.length, "step")}`}
+        </button>
+      )}
+      {shown.map((step, i) =>
+        typeof step === "string" ? (
+          <AgentText key={first + i} text={step} />
+        ) : (
+          <ToolStep key={step.toolId} tool={step} isOver={end !== undefined} />
+        ),
+      )}
+    </div>
+  );
+}
+
+function ToolStep({ tool, isOver }: { tool: Tool; isOver: boolean }) {
+  const isRunning = tool.status === "running" && !isOver;
+  return (
+    <details className="tool">
+      <summary>
+        {isRunning ? (
+          <span className="dot" />
+        ) : (
+          <Icon name={tool.status === "failed" ? "close" : "check"} />
+        )}
         <code>{tool.title}</code>
-        {tool.status === "running" && !isOver && " …"}
-        {tool.status === "failed" && " (failed)"}
+        {isRunning && <span className="hidden-text">at work</span>}
+        {tool.status === "failed" && <span className="failed">failed</span>}
       </summary>
       <pre tabIndex={0}>{tool.output || "No output"}</pre>
     </details>

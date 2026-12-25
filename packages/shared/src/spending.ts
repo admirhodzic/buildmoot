@@ -1,7 +1,7 @@
 /** What `GET /api/workspaces/:id/spending` returns. Money is in millionths of a US dollar. */
 export interface Spending {
-  /** The workspace's Anthropic key. Nobody can read it back, only its last characters. */
-  key: { hint: string; addedBy: string; addedAt: string } | null;
+  /** The workspace's keys, one for each provider at most. Nobody can read them back, only their last characters. */
+  keys: { provider: string; hint: string; addedBy: string; addedAt: string }[];
   runLimit: number;
   /** Whether this server is set up to store keys. */
   canStoreKeys: boolean;

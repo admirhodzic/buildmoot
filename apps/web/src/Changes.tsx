@@ -1,55 +1,131 @@
 import { Fragment, useEffect, useState } from "react";
+import type { ChangeCount } from "@buildmoot/shared";
 import { messageOf } from "./api.ts";
+import { useSession } from "./context.ts";
 import type { Run } from "./conversation.ts";
-import { readPatch, type FileChange, type Line } from "./patch.ts";
+import {
+  isTest,
+  readPatch,
+  testsFirst,
+  type FileChange,
+  type Line,
+} from "./patch.ts";
+import { Action, plural } from "./ui.tsx";
 
 /** More lines than this in one file, or in all files together, are only shown when asked for. */
 const MAX_LINES = 1000;
 const MAX_OPEN = 300;
 
-const plural = (n: number, one: string, many: string) =>
-  `${n} ${n === 1 ? one : many}`;
+/** Such as "2 files +10 −3". */
+export const Diffstat = ({
+  changes: { files, added, removed },
+}: {
+  changes: ChangeCount;
+}) => (
+  <span className="diffstat">
+    {plural(files, "file")}{" "}
+    <span className="added" aria-label={`${plural(added, "line")} added`}>
+      +{added}
+    </span>{" "}
+    <span className="removed" aria-label={`${removed} removed`}>
+      −{removed}
+    </span>
+  </span>
+);
 
 interface ChangesProps {
-  sessionId: string;
   run: Run;
-  startsOpen: boolean;
+  startsClosed?: boolean;
 }
 
-/** The code as the run has it now or left it, compared with where the session's code started. */
-export function Changes({ sessionId, run, startsOpen }: ChangesProps) {
-  const { changes, end } = run;
-  const [choice, setChoice] = useState<boolean | null>(null);
-  const isOpen = choice ?? startsOpen;
-  const url = `/api/sessions/${sessionId}/runs/${run.runId}/changes`;
-  const hasFiles = changes !== undefined && changes.files > 0;
-  const { files, problem } = usePatch(url, isOpen && hasFiles, changes);
+/** What a run changed. For improved work, first only what is different from the version before. */
+export function Changes({ run, startsClosed = false }: ChangesProps) {
+  const { details } = useSession();
+  const { changes, end, conflicts } = run;
+  const since = end?.since;
+  const [showsAll, setShowsAll] = useState(false);
   if (!changes) return null;
-  if (!hasFiles) return end ? <p>No files are changed.</p> : null;
+  if (!changes.files && !since?.files)
+    return end ? <p className="help">No files are changed.</p> : null;
+  const onlySince = since !== undefined && !showsAll;
+  const url = `/api/sessions/${details.id}/runs/${run.runId}/changes`;
   const note = !end
-    ? ", so far"
+    ? "So far, while the agent works."
     : end.status === "done"
-      ? ""
+      ? null
       : end.changes
-        ? ", unfinished"
-        : ", as last seen before the run ended";
+        ? "Unfinished."
+        : "As last seen before the run ended.";
+  return (
+    <section className="stack">
+      <div className="row">
+        <h3>Changes</h3>
+        <Diffstat changes={onlySince ? since : changes} />
+      </div>
+      {since && (
+        <div className="segments" role="group" aria-label="Which changes">
+          <button aria-pressed={onlySince} onClick={() => setShowsAll(false)}>
+            {conflicts.length
+              ? "How the conflict was resolved"
+              : "Since the last version"}
+          </button>
+          <button aria-pressed={!onlySince} onClick={() => setShowsAll(true)}>
+            All of this task
+          </button>
+        </div>
+      )}
+      {note && <p className="help">{note}</p>}
+      {onlySince && !since.files ? (
+        <p className="help">Nothing is different from the last version.</p>
+      ) : (
+        <Patch
+          key={String(onlySince)}
+          url={onlySince ? `${url}?only=since` : url}
+          changes={onlySince ? since : changes}
+          commit={onlySince ? undefined : run.commit}
+          startsClosed={startsClosed}
+        />
+      )}
+    </section>
+  );
+}
+
+interface PatchProps {
+  url: string;
+  changes: ChangeCount;
+  /** What it is compared with, if that is only a commit. */
+  commit?: string;
+  startsClosed?: boolean;
+}
+
+/** The files of a patch, with tests that were changed or removed at the top. */
+export function Patch({ url, changes, commit, startsClosed }: PatchProps) {
+  const [isOpen, setOpen] = useState(!startsClosed);
+  const { files, problem } = usePatch(url, isOpen, changes);
+  if (!isOpen)
+    return (
+      <div className="buttons">
+        <Action onClick={() => setOpen(true)}>Show the changes</Action>
+      </div>
+    );
   const isSmall =
     changes.added + changes.removed <= MAX_OPEN && changes.files <= 20;
+  const list = files && testsFirst(files);
+  const touched = list?.filter(
+    (f) => isTest(f.oldPath) && f.status !== "new" && f.status !== "copied",
+  ).length;
   return (
-    <details
-      open={isOpen}
-      onToggle={(e) => {
-        const { open } = e.currentTarget;
-        if (open !== isOpen) setChoice(open);
-      }}
-    >
-      <summary>
-        {plural(changes.files, "changed file", "changed files")}
-        {` (${plural(changes.added, "line", "lines")} added, ${changes.removed} removed)`}
-        {note}
-      </summary>
+    <div className="patch">
       {problem && <p role="alert">{problem}</p>}
-      {files?.map((file) => (
+      {!files && !problem && <p className="help">Loading the changes…</p>}
+      {Boolean(touched) && (
+        <p className="note" data-tone="ask">
+          {plural(touched!, "existing test file")}{" "}
+          {touched === 1 ? "was" : "were"} changed or removed. Look at{" "}
+          {touched === 1 ? "it" : "them"} first.
+        </p>
+      )}
+      {list?.map((file) => (
         <File
           key={`${file.status} ${file.path}`}
           file={file}
@@ -57,13 +133,16 @@ export function Changes({ sessionId, run, startsOpen }: ChangesProps) {
         />
       ))}
       <p className="help">
-        Compared with the starting commit{" "}
-        {run.commit && <code>{run.commit.slice(0, 7)}</code>}.{" "}
+        {commit && (
+          <>
+            Based on commit <code>{commit.slice(0, 7)}</code>.{" "}
+          </>
+        )}
         <a href={url} download>
           Download as a Git patch
         </a>
       </p>
-    </details>
+    </div>
   );
 }
 
@@ -144,7 +223,6 @@ function File({ file, startsOpen }: { file: FileChange; startsOpen: boolean }) {
       }}
     >
       <summary>
-        {STATUS[status] && <strong>{STATUS[status]} </strong>}
         <code>
           {path !== oldPath && (
             <>
@@ -152,16 +230,17 @@ function File({ file, startsOpen }: { file: FileChange; startsOpen: boolean }) {
             </>
           )}
           <Visible text={path} />
-        </code>{" "}
+        </code>
+        {STATUS[status] && <span className="kind">{STATUS[status]}</span>}
         {!file.isBinary && (
-          <>
+          <span className="diffstat">
             <span className="added" aria-label={`${added} lines added`}>
               +{added}
             </span>{" "}
             <span className="removed" aria-label={`${removed} removed`}>
               −{removed}
             </span>
-          </>
+          </span>
         )}
       </summary>
       {isOpen && (
@@ -201,7 +280,7 @@ function File({ file, startsOpen }: { file: FileChange; startsOpen: boolean }) {
             </div>
           )}
           {all.length > MAX_LINES && !showsAll && (
-            <button onClick={() => setShowsAll(true)}>
+            <button className="link" onClick={() => setShowsAll(true)}>
               Show all {all.length} lines
             </button>
           )}

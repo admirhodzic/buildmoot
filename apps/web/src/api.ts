@@ -32,3 +32,18 @@ export async function api<T = void>(
 
 export const messageOf = (error: unknown) =>
   error instanceof Error ? error.message : String(error);
+
+/**
+ * Sends changes to a session. A key is kept until its request works, so that sending the same thing
+ * again after a lost answer has no second effect.
+ */
+export function createSender() {
+  const keys = new Map<string, string>();
+  return async (method: string, path: string, body: object): Promise<void> => {
+    const request = JSON.stringify([method, path, body]);
+    const key = keys.get(request) ?? crypto.randomUUID();
+    keys.set(request, key);
+    await api(method, path, { key, ...body });
+    keys.delete(request);
+  };
+}

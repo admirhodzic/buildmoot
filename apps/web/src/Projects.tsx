@@ -2,10 +2,12 @@ import { useCallback, useEffect, useState } from "react";
 import type {
   Checkout,
   Project,
+  ProjectSettings,
   RepositoryChoices,
   Workspace,
 } from "@buildmoot/shared";
 import { api, messageOf } from "./api.ts";
+import { Action, confirmed, Pill } from "./ui.tsx";
 
 const STATUS: Record<Checkout["status"], string> = {
   queued: "Waiting for a runner…",
@@ -13,16 +15,21 @@ const STATUS: Record<Checkout["status"], string> = {
   ready: "Opens in a sandbox",
   failed: "Did not open",
 };
+const TONES = {
+  queued: "busy",
+  running: "busy",
+  ready: "good",
+  failed: "bad",
+} as const;
 const isActive = (p: Project) =>
   p.checkout?.status === "queued" || p.checkout?.status === "running";
 
 interface ProjectsProps {
   workspace: Workspace;
   choosing: boolean;
-  onChange: () => void;
 }
 
-export function Projects({ workspace, choosing, onChange }: ProjectsProps) {
+export function Projects({ workspace, choosing }: ProjectsProps) {
   const [projects, setProjects] = useState<Project[] | null>(null);
   const [problem, setProblem] = useState("");
   const isOwner = workspace.role === "owner";
@@ -52,12 +59,11 @@ export function Projects({ workspace, choosing, onChange }: ProjectsProps) {
     } catch (error) {
       setProblem(messageOf(error));
     }
-    onChange();
     await load();
   };
 
   return (
-    <div>
+    <div className="stack">
       {problem && <p role="alert">{problem}</p>}
       {projects?.length === 0 && <p>No repositories are connected yet.</p>}
       {projects?.map((p) => (
@@ -82,58 +88,108 @@ interface CardProps {
 
 function ProjectCard({ project, isOwner, act }: CardProps) {
   const { checkout } = project;
-  const [command, setCommand] = useState(project.setupCommand);
+  const { setupCommand, checkCommand, autoReview } = project;
+  const saved = { setupCommand, checkCommand, autoReview };
+  const [draft, setDraft] = useState<ProjectSettings>(saved);
+  const set = (news: Partial<ProjectSettings>) =>
+    setDraft({ ...draft, ...news });
   const path = `/api/projects/${project.id}`;
-  const changed = command !== project.setupCommand;
+  const changed = JSON.stringify(draft) !== JSON.stringify(saved);
   return (
-    <article>
+    <article className="card">
       <div className="row">
         <h3>{project.fullName}</h3>
         {isOwner && (
-          <button
-            onClick={() => {
-              if (
-                confirm(
-                  `Disconnect ${project.fullName}? The repository on GitHub is not changed.`,
-                )
-              )
-                void act("DELETE", path);
+          <Action
+            look="ghost"
+            onClick={async () => {
+              const question = {
+                title: `Disconnect ${project.fullName}?`,
+                text: "The repository on GitHub is not changed.",
+                action: "Disconnect",
+              };
+              if (await confirmed(question)) await act("DELETE", path);
             }}
           >
             Disconnect
-          </button>
+          </Action>
         )}
       </div>
       <form
+        className="stack"
         onSubmit={(e) => {
           e.preventDefault();
-          void act("PUT", path, { setupCommand: command });
+          void act("PUT", path, draft);
         }}
       >
         <label>
           Setup command
           <input
-            value={command}
-            onChange={(e) => setCommand(e.target.value)}
+            className="code"
+            value={draft.setupCommand}
+            onChange={(e) => set({ setupCommand: e.target.value })}
             placeholder="npm ci"
             readOnly={!isOwner}
             maxLength={2000}
             spellCheck={false}
           />
+          <span className="help">
+            Runs in every new sandbox, before the agent begins.
+          </span>
         </label>
-        {changed && <button>Save</button>}
+        <label>
+          Check command
+          <input
+            className="code"
+            value={draft.checkCommand}
+            onChange={(e) => set({ checkCommand: e.target.value })}
+            placeholder="npm test"
+            readOnly={!isOwner}
+            maxLength={2000}
+            spellCheck={false}
+          />
+          <span className="help">
+            Has to succeed before approved work is merged into a session.
+          </span>
+        </label>
+        <label className="choice">
+          <input
+            type="checkbox"
+            className="switch"
+            checked={draft.autoReview}
+            disabled={!isOwner}
+            onChange={(e) => set({ autoReview: e.target.checked })}
+          />
+          <span>
+            Let another agent review finished work
+            <span className="help">
+              Each review is a run of its own, and costs about as much as a
+              small task.
+            </span>
+          </span>
+        </label>
+        {changed && (
+          <div className="buttons">
+            <button className="button primary">Save</button>
+            <Action look="ghost" onClick={() => setDraft(saved)}>
+              Cancel
+            </Action>
+          </div>
+        )}
       </form>
       <div className="row">
-        <span aria-live="polite" data-state={checkout?.status}>
-          {checkout ? STATUS[checkout.status] : "Not tried yet"}
-          {checkout?.commit && ` at ${checkout.commit.slice(0, 7)}`}
+        <span aria-live="polite">
+          <Pill tone={checkout ? TONES[checkout.status] : "quiet"}>
+            {checkout ? STATUS[checkout.status] : "Not tried yet"}
+            {checkout?.commit && ` at ${checkout.commit.slice(0, 7)}`}
+          </Pill>
         </span>
-        <button
+        <Action
           disabled={isActive(project) || changed}
-          onClick={() => void act("POST", `${path}/checkouts`)}
+          onClick={() => act("POST", `${path}/checkouts`)}
         >
           Try in a sandbox
-        </button>
+        </Action>
       </div>
       {checkout?.problem && <p role="alert">{checkout.problem}</p>}
       {checkout?.output && (
@@ -161,13 +217,13 @@ function Connect({ connected, choosing, onChoose }: ConnectProps) {
   const choices =
     list?.choices.filter((c) => !connected.includes(c.fullName)) ?? [];
   return (
-    <details open={choosing}>
+    <details className="card" open={choosing || connected.length === 0}>
       <summary>Connect a repository</summary>
-      <ul>
+      <ul className="rows">
         {choices.map((c) => (
-          <li key={c.githubId} className="row">
-            <span>{c.fullName}</span>
-            <button onClick={() => void onChoose(c.githubId)}>Connect</button>
+          <li key={c.githubId}>
+            <span className="name">{c.fullName}</span>
+            <Action onClick={() => onChoose(c.githubId)}>Connect</Action>
           </li>
         ))}
       </ul>
@@ -178,7 +234,9 @@ function Connect({ connected, choosing, onChoose }: ConnectProps) {
         </p>
       )}
       <p>
-        <a href="/auth/github/repositories">Find my repositories</a>
+        <a className="button plain" href="/auth/github/repositories">
+          Find my repositories
+        </a>
       </p>
       {list?.installUrl && (
         <p>

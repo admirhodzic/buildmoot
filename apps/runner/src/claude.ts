@@ -26,6 +26,7 @@ export function startClaude(
           settingSources: ["project"], // the repository's own instructions for Claude
           disallowedTools: ["WebSearch", "WebFetch"], // these would run outside the sandbox
           maxTurns: 100,
+          title: "Buildmoot run", // otherwise Claude Code pays for a request to think of one
         },
       },
     },

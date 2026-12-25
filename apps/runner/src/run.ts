@@ -5,9 +5,14 @@ import {
   isStopRequested,
   openKey,
   readConversation,
-  readFinishedWork,
+  readJoined,
+  readPlanning,
+  readRequest,
   readRetriedMessages,
   readRunMessages,
+  readSetback,
+  readStep,
+  readWork,
   recordChanges,
   recordProgress,
   RunEnded,
@@ -16,21 +21,42 @@ import {
   type RunJob,
   type Vault,
 } from "@buildmoot/db";
-import { dollars, reportError, type RunResult } from "@buildmoot/shared";
+import {
+  aKeyOf,
+  dollars,
+  providerName,
+  readPlan,
+  readReview,
+  reportError,
+  type Finding,
+  type Plan,
+  type RunResult,
+} from "@buildmoot/shared";
 import { AgentError } from "./acp.ts";
 import type { AgentAdapter, AgentEvent } from "./agent.ts";
+import type { AgentKind } from "./agents.ts";
 import {
   ChangesTooLarge,
   collectChanges,
   ignoreLeftovers,
   openRepository,
   REPOSITORY,
-  restoreWork,
   StartNotFound,
   type CheckoutContext,
 } from "./checkout.ts";
+import { openCode, type Opened } from "./combine.ts";
 import { RepositoryUnavailable } from "./github.ts";
-import { firstPrompt, messagePrompt, rulesFor } from "./prompt.ts";
+import {
+  correctionPrompt,
+  firstPrompt,
+  messagePrompt,
+  PLAN_FILE,
+  planningPrompt,
+  REVIEW_FILE,
+  reviewPrompt,
+  revisionPrompt,
+  rulesFor,
+} from "./prompt.ts";
 import { SandboxOutdated, type Sandbox, type Usage } from "./sandbox.ts";
 
 export interface RunContext extends CheckoutContext {
@@ -38,14 +64,25 @@ export interface RunContext extends CheckoutContext {
   runnerId: string;
   /** Opens the workspaces' keys. Null when this server has no secret for that. */
   vault: Vault | null;
-  anthropicUrl: string;
-  createAgent: (
-    sandbox: Sandbox,
-    options: { cwd: string; rules: string },
-  ) => AgentAdapter;
+  /** Where a provider's API is. */
+  urlOf: (provider: string) => string;
+  /** The programs that can do an agent's work. */
+  kinds: Record<string, AgentKind>;
   /** How long an agent gets to stop by itself. */
   graceMs?: number;
 }
+
+/** A file that the agent writes for Buildmoot. */
+interface Draft {
+  file: string;
+  /** What it is, in words for people and agents. */
+  name: string;
+  /** Takes what is in the file, or says what is wrong with it. */
+  use: (text: string) => string | undefined;
+}
+
+/** The words with which an agent ends when it cannot go on without an answer. */
+const ASKS = /^[\s*_#>-]*NEEDS A PERSON:/m;
 
 /** Something that people in the session should read. */
 class Problem extends Error {}
@@ -66,6 +103,7 @@ export async function runAgent(
   context: RunContext,
 ): Promise<void> {
   const { pool, runnerId, app, allow, minutes, stop } = context;
+  const { name, provider } = job.agent;
   const timeUp = AbortSignal.timeout(minutes * 60_000);
   const over = new AbortController(); // ends everything at once
   const signal = AbortSignal.any([stop, timeUp, over.signal]);
@@ -76,7 +114,12 @@ export async function runAgent(
   let lost = false; // the run is no longer this runner's
   let agent: AgentAdapter | undefined;
   let sandbox: Sandbox | undefined;
-  let commit = "";
+  /** The agent only looks at the code and writes a file about it. */
+  const isReader = job.isPlan || job.reviews !== null;
+  let opened: Opened | undefined;
+  let plan: Plan | null = null;
+  let findings: Finding[] | null = null;
+  let answer = ""; // what the agent wrote since it last did something
 
   let step = 0;
   let writing = Promise.resolve();
@@ -108,10 +151,14 @@ export async function runAgent(
     text = "";
   };
 
+  let grace: NodeJS.Timeout | undefined;
+  let hasEnded = false;
   const endAgent = () => {
+    if (hasEnded) return; // its work is being saved
     if (!agent) over.abort();
     agent?.interrupt();
-    setTimeout(() => over.abort(), context.graceMs ?? 10_000).unref();
+    clearTimeout(grace);
+    grace = setTimeout(() => over.abort(), context.graceMs ?? 10_000).unref();
   };
   const onUsage = (news: Usage) => {
     if (news.limited && !usage.limited) endAgent();
@@ -169,7 +216,7 @@ export async function runAgent(
     )
       return;
     mayHaveChanged = false;
-    looking = collectChanges(sandbox!, commit, { isWorking: true })
+    looking = collectChanges(sandbox!, opened!.base, { isWorking: true })
       .then((changes) => {
         // Large changes are saved less often.
         nextLook =
@@ -198,7 +245,7 @@ export async function runAgent(
           // Not waited for, so that people can always stop. What fails is tried again.
           if (hasTask) {
             void giveMessages().catch(() => {});
-            lookForChanges();
+            if (!isReader) lookForChanges();
           }
           continue;
         }
@@ -215,23 +262,41 @@ export async function runAgent(
   const watcher = watch().catch(() => {}); // ends by being told to
 
   const work = async (): Promise<RunResult> => {
+    void record({ type: "run.preparing", payload: {} });
     if (!app)
       throw new Problem(
         "This server has no GitHub App key, so it cannot open repositories.",
       );
+    const kind = context.kinds[job.agent.kind];
+    if (!kind) throw new Problem(`This server cannot run ${name} yet.`);
     const key = await readKey();
     sandboxSince = performance.now();
     sandbox = await context.createSandbox({
       allow,
-      anthropic: { key, url: context.anthropicUrl, limit: job.limit, onUsage },
+      model: {
+        ...{ provider, key, url: context.urlOf(provider) },
+        ...{ limit: job.limit, onUsage },
+      },
       signal,
     });
-    commit = await openRepository(sandbox, app, job, signal);
-    if (job.continues) {
-      const work = await readFinishedWork(pool, job.continues);
-      await restoreWork(sandbox, work);
-      commit = work.commit;
-    }
+    const newest = await openRepository(sandbox, app, job, signal);
+    const code = job.base
+      ? await readStep(pool, job.base)
+      : { commit: newest, patch: Buffer.alloc(0) };
+    const earlier = job.revises ?? job.reviews;
+    const work = earlier ? await readWork(pool, earlier) : undefined;
+    if (work && !job.base) code.commit = work.commit;
+    opened = await openCode(sandbox, code, work);
+    // A reviewer can also look at work that does not fit the newest code yet.
+    if (job.reviews && opened.conflicts.length)
+      opened = await openCode(
+        ...([
+          sandbox,
+          { commit: work!.commit, patch: work!.base },
+          work,
+        ] as const),
+      );
+    const { commit } = code;
     if (job.setupCommand.trim()) {
       let output = "";
       const code = await sandbox.exec(job.setupCommand, {
@@ -244,18 +309,64 @@ export async function runAgent(
         );
       await ignoreLeftovers(sandbox);
     }
+    // Shows the agent at once that it should not change this. What it does anyway is never saved.
+    if (isReader) await sandbox.exec("chmod -R a-w .", { cwd: REPOSITORY });
     signal.throwIfAborted();
-    await record({ type: "run.started", payload: { commit } });
-    agent = context.createAgent(sandbox, {
+    await record({
+      type: "run.started",
+      payload: {
+        ...{ commit, continues: job.continues },
+        ...(opened.conflicts.length && { conflicts: opened.conflicts }),
+      },
+    });
+    agent = kind.start(sandbox, {
       cwd: REPOSITORY,
-      rules: rulesFor(job.owner),
+      model: job.agent.model ?? kind.model,
+      rules: rulesFor(job),
     });
     if (stopped) agent.interrupt();
-    const task = firstPrompt(
+    let task = firstPrompt(
       job,
       await readConversation(pool, job),
       await readRetriedMessages(pool, job),
     );
+    if (job.revises)
+      task += `\n\n${revisionPrompt(job, {
+        ...{ conflicts: opened.conflicts, report: opened.report },
+        setback: await readSetback(pool, job.revises),
+        joined: opened.conflicts.length
+          ? await readJoined(pool, job.base, job.revises)
+          : [],
+      })}`;
+    if (job.reviews)
+      task += `\n\n${reviewPrompt(
+        await readRequest(pool, job.reviews),
+        await readJoined(pool, job.base),
+      )}`;
+    let draft: Draft | null = null;
+    if (job.isPlan) {
+      const planning = await readPlanning(pool, job);
+      task += `\n\n${planningPrompt(planning)}`;
+      draft = {
+        ...{ file: PLAN_FILE, name: "plan" },
+        use(text) {
+          const read = text ? readPlan(text, planning) : null;
+          if (typeof read === "string") return read;
+          plan = read;
+        },
+      };
+    }
+    if (job.reviews)
+      draft = {
+        ...{ file: REVIEW_FILE, name: "review" },
+        use(text) {
+          if (!text) return "The file is missing.";
+          const read = readReview(text);
+          if (typeof read === "string") return read;
+          findings = read;
+        },
+      };
+    let corrections = 0;
     await untilAborted(agent.start({ cwd: REPOSITORY, task }), signal);
     hasTask = true;
     mayHaveChanged = true; // there can be earlier changes already
@@ -268,15 +379,34 @@ export async function runAgent(
     for await (const event of events) {
       if (event.type === "text") {
         text += event.text;
+        answer += event.text;
         continue;
       }
       flush();
       if (event.type === "done") {
         if (event.reason !== "finished") return DONE[event.reason];
-        if (await untilAborted(isFinished(), signal)) return DONE.finished;
-        continue;
+        if (draft && corrections < 2 && !stopped && !usage.limited) {
+          const problem = draft.use(await readDraft(draft.file));
+          if (problem) {
+            corrections++;
+            const message = correctionPrompt(draft, problem);
+            await untilAborted(
+              agent.send(message, { interrupt: false }),
+              signal,
+            );
+            continue;
+          }
+        }
+        if (!(await untilAborted(isFinished(), signal))) continue;
+        const problem = draft?.use(await readDraft(draft.file));
+        if (problem)
+          throw new Problem(
+            `${name} wrote a ${draft!.name} with a mistake: ${problem}`,
+          );
+        return DONE.finished;
       }
       mayHaveChanged = true;
+      answer = "";
       const { id: toolId, title, status, output } = event;
       void record({
         type: "run.tool",
@@ -286,22 +416,33 @@ export async function runAgent(
     throw new Error("The agent's events ended without a result");
   };
 
+  /** What the agent wrote into this file, or nothing if it is not there. */
+  const readDraft = async (file: string) => {
+    let text = "";
+    const code = await sandbox!.exec('[ ! -e "$1" ] || head -c 1000000 "$1"', {
+      args: [file],
+      onOutput: (t) => (text += t),
+    });
+    if (code !== 0) throw new Error("The agent's file could not be read");
+    return text;
+  };
+
   const readKey = async () => {
     if (!context.vault)
       throw new Problem(
-        "This server cannot open the workspace's Anthropic key, because KEY_ENCRYPTION_KEY is not set.",
+        `This server cannot open the workspace's ${providerName(provider)} key, because KEY_ENCRYPTION_KEY is not set.`,
       );
     const key = await openKey(pool, context.vault, job.id).catch(
       (error: unknown) => {
         reportError("runner", error, { run: job.id });
         throw new Problem(
-          "This server can no longer open the workspace's Anthropic key. An owner needs to add it again.",
+          `This server can no longer open the workspace's ${providerName(provider)} key. An owner needs to add it again.`,
         );
       },
     );
     if (key) return key;
     throw new Problem(
-      "This workspace has no Anthropic key. An owner can add one, and then you can retry.",
+      `This workspace needs ${aKeyOf(provider)}. An owner can add one, and then you can retry.`,
     );
   };
 
@@ -319,13 +460,18 @@ export async function runAgent(
     sandboxDied = await isSandboxGone();
     result = { status: "failed", problem: explain(error) };
   }
+  hasEnded = true;
+  clearTimeout(grace); // that time was for the agent, and not for saving its work
   flush();
   let changes: Changes | null = null;
   hasTask = false; // nothing new is given or looked for from here on
-  if (agent && sandbox && !lost && !signal.aborted) {
+  if (agent && sandbox && opened && !isReader && !lost && !signal.aborted) {
     try {
       await looking;
-      changes = await collectChanges(sandbox, commit);
+      await agent.endCommands?.();
+      changes = await collectChanges(sandbox, opened.base);
+      if (job.revises && result.status === "done")
+        changes.since = await collectChanges(sandbox, opened.tree);
     } catch (error) {
       // Work that nobody can get at is not done.
       if (result.status === "done")
@@ -345,8 +491,13 @@ export async function runAgent(
     ? Math.ceil((performance.now() - sandboxSince) / 1000)
     : 0;
   const costs = { cost: usage.spent, sandboxSeconds };
+  if (result.status !== "done") plan = findings = null;
+  const asks = ASKS.test(answer);
   await write((n) =>
-    finishRun(pool, runnerId, job, n, { ...result, ...costs, changes }),
+    finishRun(pool, runnerId, job, n, {
+      ...{ ...result, ...costs, changes, plan, findings },
+      ...(asks && result.status === "done" && { asks }),
+    }),
   );
 
   function explain(error: unknown): string {
@@ -356,18 +507,18 @@ export async function runAgent(
     if (error instanceof Problem || error instanceof SandboxOutdated)
       return error.message;
     if (error instanceof ChangesTooLarge)
-      return "Claude finished, but its changes are larger than 5 MB and could not be saved. Files that should not be saved belong in .gitignore.";
+      return `${name} finished, but its changes are larger than 5 MB and could not be saved. Files that should not be saved belong in .gitignore.`;
     if (error instanceof StartNotFound)
       return "The commit that this session started from is no longer on the branch. Start a new session to work on the current code.";
     if (error instanceof RepositoryUnavailable)
       return "Buildmoot can no longer read this repository. Check its access on GitHub.";
     if (error instanceof AgentError && /authentication/i.test(error.message))
-      return "Anthropic did not accept this workspace's API key. An owner can replace it, and then you can retry.";
+      return `${providerName(provider)} did not accept this workspace's API key. An owner can replace it, and then you can retry.`;
     if (error instanceof AgentError)
-      return `Claude could not go on: ${error.message.slice(0, 500)}`;
+      return `${name} could not go on: ${error.message.slice(0, 500)}`;
     if (!stopped && !lost) reportError("runner", error, { run: job.id });
     if (sandboxDied)
-      return "The sandbox stopped working. You can retry, and Claude then starts again with everything that people asked for.";
+      return `The sandbox stopped working. You can retry, and ${name} then starts again with everything that people asked for.`;
     return "Something went wrong while the agent was working.";
   }
 }

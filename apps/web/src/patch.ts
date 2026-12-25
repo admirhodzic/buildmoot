@@ -61,7 +61,7 @@ export function readPatch(patch: string): FileChange[] {
   const files: FileChange[] = [];
   let at = 0;
   const fail = (): never => {
-    throw new Error(`Line ${at + 1} of the patch is not understood`);
+    throw new Error(`Line ${at + 1} of the patch is not understood.`);
   };
 
   while (at < lines.length) {
@@ -140,4 +140,22 @@ export function readPatch(patch: string): FileChange[] {
     }
   }
   return files;
+}
+
+/** Whether a file seems to hold tests, going by its name and folder. */
+export const isTest = (path: string): boolean =>
+  /(^|[/._-])(tests?|specs?|__tests__|e2e)([/._-]|$)/i.test(path) ||
+  /(Tests?|Spec)\.\w+$/.test(path);
+
+/**
+ * Tests that were changed or removed come first, because work can seem right only for that reason. The
+ * rest stays in the order that Git gave it.
+ */
+export function testsFirst(files: FileChange[]): FileChange[] {
+  const isTouched = ({ status, oldPath }: FileChange) =>
+    status !== "new" && status !== "copied" && isTest(oldPath);
+  return [
+    ...files.filter(isTouched),
+    ...files.filter((file) => !isTouched(file)),
+  ];
 }

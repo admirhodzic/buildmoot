@@ -5,8 +5,10 @@ import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
 import { test, type TestContext } from "node:test";
 import {
+  claimMerge,
   claimPublication,
   claimRun,
+  finishMerge,
   finishRun,
   invite,
   migrate,
@@ -27,17 +29,24 @@ import {
 } from "./fake-github.ts";
 
 const GOOD_KEY = "sk-ant-test-0123456789-good";
+const GOOD_OPENAI_KEY = "sk-test-0123456789-fine";
 
-/** Stands in for Anthropic, and accepts one key. */
+/** Stands in for Anthropic and OpenAI, and accepts one key of each. */
 async function createFakeAnthropic(t: TestContext) {
   const asked: string[] = [];
   const server = createServer((request, response) => {
-    const key = String(request.headers["x-api-key"]);
+    const key = String(
+      request.headers["x-api-key"] ??
+        request.headers.authorization?.replace("Bearer ", ""),
+    );
     asked.push(`${request.method} ${request.url} ${key}`);
     if (key.endsWith("busy")) response.writeHead(529).end();
     else if (key.endsWith("moved"))
       response.writeHead(302, { location: "/elsewhere" }).end();
-    else response.writeHead(key === GOOD_KEY ? 200 : 401).end("{}");
+    else {
+      const isGood = [GOOD_KEY, GOOD_OPENAI_KEY].includes(key);
+      response.writeHead(isGood ? 200 : 401).end("{}");
+    }
   }).listen(0, "127.0.0.1");
   await once(server, "listening");
   t.after(() => server.close());
@@ -63,7 +72,7 @@ async function setup(
       publicUrl,
       github: { ...FAKE_APP, url, apiUrl: url },
       vault: testVault,
-      anthropicUrl: anthropic.url,
+      urlOf: () => anthropic.url,
       ...changes,
     },
     (...a) => void reports.push(a),
@@ -188,6 +197,8 @@ test("one workspace cannot reach another's data through the API", async (t) => {
   const messages = `/api/sessions/${sessionId}/messages`;
   const goal = { sessionId, key: "1", goal: "Secret" };
   assert.equal((await ana.send("POST", list, goal)).statusCode, 200);
+  const chat = { sessionId: randomUUID(), key: "1", goal: "" };
+  assert.equal((await ana.send("POST", list, chat)).statusCode, 200);
   assert.equal(
     (await ana.send("POST", messages, { key: "2", text: "hi" })).json().seq,
     2,
@@ -298,7 +309,10 @@ test("an owner can connect only repositories that GitHub lets them write to", as
 
   // Members can use the project, and only owners can change it. Nobody else can see it.
   const path = `/api/projects/${project.id}`;
-  const command = { setupCommand: "npm install" };
+  const command = {
+    ...{ setupCommand: "npm install", checkCommand: "npm test" },
+    autoReview: false,
+  };
   assert.equal((await ben.send("PUT", path, command)).statusCode, 404);
   assert.equal((await ben.send("DELETE", path)).statusCode, 404);
   assert.equal((await ben.send("POST", `${path}/checkouts`)).statusCode, 202);
@@ -313,10 +327,8 @@ test("an owner can connect only repositories that GitHub lets them write to", as
     assert.equal((await browser().send(method, url, payload)).statusCode, 401);
   }
   assert.equal((await ana.send("PUT", path, command)).statusCode, 204);
-  assert.equal(
-    (await ana.send("GET", projects)).json()[0].setupCommand,
-    "npm install",
-  );
+  const saved = (await ana.send("GET", projects)).json()[0];
+  assert.deepEqual({ ...saved, ...command }, saved);
   assert.equal((await ana.send("DELETE", path)).statusCode, 204);
   assert.deepEqual((await ana.send("GET", projects)).json(), []);
 });
@@ -333,7 +345,7 @@ test("an owner stores a key that Anthropic accepts, and it never comes back out"
   const { id } = (await ana.send("GET", "/api/me")).json().workspaces[0];
   const path = `/api/workspaces/${id}`;
   const put = (who: typeof ana, key: string) =>
-    who.send("PUT", `${path}/key`, { key });
+    who.send("PUT", `${path}/keys/anthropic`, { key });
 
   for (const [who, status] of [
     [ben, 404],
@@ -341,7 +353,10 @@ test("an owner stores a key that Anthropic accepts, and it never comes back out"
     [browser(), 401],
   ] as const) {
     assert.equal((await put(who, GOOD_KEY)).statusCode, status);
-    assert.equal((await who.send("DELETE", `${path}/key`)).statusCode, status);
+    assert.equal(
+      (await who.send("DELETE", `${path}/keys/anthropic`)).statusCode,
+      status,
+    );
     const limit = { limit: 10_000 };
     const r = await who.send("PUT", `${path}/run-limit`, limit);
     assert.equal(r.statusCode, status);
@@ -360,10 +375,14 @@ test("an owner stores a key that Anthropic accepts, and it never comes back out"
     );
   assert.ok(!asked.some((x) => x.includes("elsewhere")));
   const read = async () => (await ben.send("GET", `${path}/spending`)).json();
-  assert.equal((await read()).key, null);
+  assert.deepEqual((await read()).keys, []);
 
   assert.equal((await put(ana, GOOD_KEY)).statusCode, 204);
-  const { key, runLimit, canStoreKeys } = await read();
+  const {
+    keys: [key],
+    runLimit,
+    canStoreKeys,
+  } = await read();
   assert.deepEqual([key.hint, key.addedBy], ["good", "ana"]);
   assert.deepEqual([runLimit, canStoreKeys], [5_000_000, true]);
   assert.ok(!JSON.stringify([key, reports]).includes("0123456789"));
@@ -374,8 +393,51 @@ test("an owner stores a key that Anthropic accepts, and it never comes back out"
     assert.equal(await setLimit(limit), 400);
   assert.equal(await setLimit(20_000), 204);
   assert.equal((await read()).runLimit, 20_000);
-  assert.equal((await ana.send("DELETE", `${path}/key`)).statusCode, 204);
-  assert.equal((await read()).key, null);
+  assert.equal(
+    (await ana.send("DELETE", `${path}/keys/anthropic`)).statusCode,
+    204,
+  );
+  assert.deepEqual((await read()).keys, []);
+});
+
+test("an owner stores a key for each provider, and neither provider sees the other's", async (t) => {
+  const { pool, browser, account, asked } = await setup(t);
+  await invite(pool, "Team", account("ana"));
+  const ana = browser();
+  await ana.signIn("ana");
+  const { id } = (await ana.send("GET", "/api/me")).json().workspaces[0];
+  const path = `/api/workspaces/${id}`;
+  const put = (provider: string, key: string) =>
+    ana.send("PUT", `${path}/keys/${provider}`, { key });
+  const hints = async () =>
+    (await ana.send("GET", `${path}/spending`))
+      .json()
+      .keys.map((k: { provider: string; hint: string }) => [
+        k.provider,
+        k.hint,
+      ]);
+
+  const mixedUp = await put("openai", GOOD_KEY);
+  assert.equal(mixedUp.statusCode, 422);
+  assert.match(mixedUp.json().error, /looks like an Anthropic key/);
+  assert.equal((await put("anthropic", GOOD_OPENAI_KEY)).statusCode, 422);
+  assert.equal((await put("other", GOOD_OPENAI_KEY)).statusCode, 400);
+  assert.deepEqual(asked, []);
+
+  const wrong = await put("openai", "sk-test-0123456789-wrong");
+  assert.equal(wrong.json().error, "OpenAI did not accept this key");
+  assert.equal((await put("openai", GOOD_OPENAI_KEY)).statusCode, 204);
+  assert.equal((await put("anthropic", GOOD_KEY)).statusCode, 204);
+  assert.deepEqual(asked.slice(1), [
+    `POST /v1/responses/input_tokens ${GOOD_OPENAI_KEY}`,
+    `GET /v1/models?limit=1 ${GOOD_KEY}`,
+  ]);
+  assert.deepEqual(await hints(), [
+    ["anthropic", "good"],
+    ["openai", "fine"],
+  ]);
+  await ana.send("DELETE", `${path}/keys/anthropic`);
+  assert.deepEqual(await hints(), [["openai", "fine"]]);
 });
 
 test("a server without a secret says so, and a run without a key does not start", async (t) => {
@@ -389,7 +451,7 @@ test("a server without a secret says so, and a run without a key does not start"
   const path = `/api/workspaces/${id}`;
   const { canStoreKeys } = (await ana.send("GET", `${path}/spending`)).json();
   assert.equal(canStoreKeys, false);
-  const r = await ana.send("PUT", `${path}/key`, { key: GOOD_KEY });
+  const r = await ana.send("PUT", `${path}/keys/anthropic`, { key: GOOD_KEY });
   assert.equal(r.statusCode, 503);
   assert.deepEqual(asked, []);
 
@@ -425,13 +487,33 @@ test("a run's changes can be downloaded, but only inside the workspace", async (
   const workspace = `/api/workspaces/${workspaces[0].id}`;
   const githubId = FAKE_REPOSITORIES[0]!.id;
   await ana.send("POST", `${workspace}/projects`, { githubId });
-  await ana.send("PUT", `${workspace}/key`, { key: GOOD_KEY });
+  await ana.send("PUT", `${workspace}/keys/anthropic`, { key: GOOD_KEY });
   const [project] = (await ana.send("GET", `${workspace}/projects`)).json();
   const sessionId = randomUUID();
   const created = { sessionId, key: "1", goal: "<b>Goal</b>" };
   await ana.send("POST", `${workspace}/sessions`, created);
   const session = `/api/sessions/${sessionId}`;
-  const task = { key: "2", projectId: project.id, task: "Do it" };
+
+  // Only an agent of this workspace can get work, and outsiders cannot see who there is.
+  const agents = async (who: typeof ana, id: string) =>
+    (await who.send("GET", `/api/workspaces/${id}/agents`)).json();
+  const [claude, codex] = await agents(ana, workspaces[0].id);
+  assert.deepEqual([claude.name, claude.provider], ["Claude", "anthropic"]);
+  assert.deepEqual([codex.name, codex.provider], ["Codex", "openai"]);
+  assert.deepEqual(await agents(ben, workspaces[0].id), []);
+  const bens = (await ben.send("GET", "/api/me")).json().workspaces[0].id;
+  const [other] = await agents(ben, bens);
+  const wrong = { key: "x", projectId: project.id, task: "Do it" };
+  const refused = await ana.send("POST", `${session}/runs`, {
+    ...wrong,
+    agentId: other.id,
+  });
+  assert.equal(refused.statusCode, 404);
+
+  const task = {
+    ...{ key: "2", projectId: project.id, task: "Do it" },
+    agentId: claude.id,
+  };
   const started = await ana.send("POST", `${session}/runs`, task);
   assert.ok(started.statusCode < 300, started.body);
   await pool.query("INSERT INTO runner (id) VALUES ('r1')");
@@ -454,6 +536,7 @@ test("a run's changes can be downloaded, but only inside the workspace", async (
   assert.match(mine.headers["content-disposition"] as string, /^attachment/);
   const details = (await ana.send("GET", session)).json();
   assert.equal(details.projectId, project.id);
+  assert.deepEqual(details.agents, [claude, codex]);
   assert.deepEqual(Object.values(details.people), ["ana"]);
 
   // Only someone in the workspace can approve it, and the link in it is this server's own.
@@ -470,6 +553,19 @@ test("a run's changes can be downloaded, but only inside the workspace", async (
   const early = await ana.send("POST", pullRequest, approval);
   assert.equal(early.statusCode, 409); // the run has no starting commit yet
   await pool.query("UPDATE run SET commit_sha = 'abc'");
+  const step = `${session}/runs/${job.id}/approve`;
+  for (const other of [ben, browser()]) {
+    const { statusCode } = await other.send("POST", step, { key: "6" });
+    assert.ok([401, 404].includes(statusCode));
+  }
+  assert.equal((await ana.send("POST", step, { key: "6" })).statusCode, 200);
+  const merge = (await claimMerge(pool, "r1"))!;
+  await finishMerge(pool, "r1", merge, {
+    ...{ result: "joined", checked: true, commit: "abc" },
+    changes: { files: 1, added: 1, removed: 0, patch },
+  });
+  const code = `${session}/code/${job.id}`;
+  assert.equal((await ana.send("GET", code)).body, String(patch));
   const approved = await ana.send("POST", pullRequest, approval);
   assert.equal(approved.statusCode, 200, approved.body);
   const repeated = await ana.send("POST", pullRequest, approval);
@@ -487,7 +583,7 @@ test("a run's changes can be downloaded, but only inside the workspace", async (
   assert.deepEqual(publication.participants, ["ana"]);
   assert.equal(await claimPublication(pool, "r1"), null);
 
-  for (const path of [url, session])
+  for (const path of [url, session, code])
     for (const other of [ben, browser()]) {
       const { statusCode, body } = await other.send("GET", path);
       assert.ok([401, 404].includes(statusCode), `${path}: ${statusCode}`);
@@ -591,4 +687,96 @@ test("only people in the workspace can send a run messages", async (t) => {
   const late = await ana.send("POST", path, { ...message, key: "late" });
   assert.equal(late.statusCode, 409);
   assert.match(late.json().error, /did not get your message/);
+});
+
+test("two people plan together, and neither overwrites the other", async (t) => {
+  const { pool, browser, account } = await setup(t);
+  for (const login of ["ana", "ben"])
+    await invite(pool, "Team", account(login));
+  await invite(pool, "Other", account("eve"));
+  const [ana, ben, eve] = [browser(), browser(), browser()];
+  await Promise.all([ana.signIn("ana"), ben.signIn("ben"), eve.signIn("eve")]);
+  const me = (await ana.send("GET", "/api/me")).json();
+  const workspaceId = me.workspaces[0].id;
+  const projectId = await addProject(pool, me.id, workspaceId);
+  const sessionId = randomUUID();
+  const create = { sessionId, key: "create", goal: "Goal" };
+  await ana.send("POST", `/api/workspaces/${workspaceId}/sessions`, create);
+  const tasks = `/api/sessions/${sessionId}/tasks`;
+  const agents = `/api/workspaces/${workspaceId}/agents`;
+  const [claude] = (await ana.send("GET", agents)).json();
+  const fields = {
+    ...{ title: "First", description: "", checks: ["Works"], files: [] },
+    ...{ responsible: null, agentId: null, waitsFor: [] },
+  };
+  const add = async (key: string, more: object) => {
+    const r = await ana.send("POST", tasks, { key, ...fields, ...more });
+    assert.equal(r.statusCode, 200, r.body);
+    return r.json().taskId as string;
+  };
+  const first = await add("a", { agentId: claude.id });
+  const second = await add("b", { title: "Second", waitsFor: [first] });
+  assert.equal(await add("a", { agentId: claude.id }), first); // a repeat
+
+  // Both saw version 1. Ben saves first.
+  const save = { version: 1, ...fields, agentId: claude.id };
+  const bens = { key: "c", ...save, responsible: me.id };
+  const saved = await ben.send("PUT", `${tasks}/${first}`, bens);
+  assert.deepEqual(saved.json(), { version: 2 });
+  const late = await ana.send("PUT", `${tasks}/${first}`, {
+    ...{ key: "d", ...save, title: "Mine" },
+  });
+  assert.equal(late.statusCode, 409);
+  assert.match(late.json().error, /^ben changed this task in the meantime/);
+  const circle = { key: "e", ...save, version: 2, waitsFor: [second] };
+  const refused = await ana.send("PUT", `${tasks}/${first}`, circle);
+  assert.equal(refused.statusCode, 409);
+  assert.match(refused.json().error, /“First” → “Second” → “First”/);
+
+  const move = { key: "f", before: first, next: null };
+  const moved = await ben.send("POST", `${tasks}/${second}/move`, move);
+  assert.equal(moved.statusCode, 200);
+  const approve = `/api/sessions/${sessionId}/plan/approve`;
+  const seen = (version: number) => ({
+    key: `approve ${version}`,
+    tasks: [
+      { taskId: first, version },
+      { taskId: second, version: 1 },
+    ],
+  });
+  assert.equal((await ana.send("POST", approve, seen(1))).statusCode, 409);
+  assert.equal((await ana.send("POST", approve, seen(2))).statusCode, 200);
+  const start = { key: "g", version: 2, projectId };
+  const started = await ana.send("POST", `${tasks}/${first}/start`, start);
+  assert.ok(started.json().runId, started.body);
+  const remove = { key: "h", version: 1 };
+  const removed = await ben.send("POST", `${tasks}/${second}/remove`, remove);
+  assert.equal(removed.statusCode, 200);
+
+  const events = await ana.send("GET", `/api/sessions/${sessionId}/events`);
+  assert.deepEqual(
+    events.json().map((e: { type: string }) => e.type),
+    [
+      ...["session.created", "task.created", "task.created", "task.changed"],
+      ...["task.moved", "plan.approved", "run.requested", "task.removed"],
+    ],
+  );
+  for (const [method, path, body] of [
+    ["POST", tasks, { key: "x", ...fields }],
+    ["PUT", `${tasks}/${first}`, { key: "x", ...save }],
+    ["POST", `${tasks}/${first}/move`, { ...move, before: null }],
+    ["POST", `${tasks}/${first}/remove`, remove],
+    ["POST", `${tasks}/${first}/start`, start],
+    ["POST", approve, seen(2)],
+    [
+      "POST",
+      `/api/sessions/${sessionId}/plan`,
+      { key: "x", projectId, agentId: claude.id, text: "" },
+    ],
+  ] as const) {
+    assert.equal((await eve.send(method, path, body)).statusCode, 404);
+    assert.equal((await browser().send(method, path, body)).statusCode, 401);
+  }
+  const empty = { key: "y", ...fields, title: " " };
+  assert.equal((await ana.send("POST", tasks, empty)).statusCode, 400);
 });

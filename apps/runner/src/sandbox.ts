@@ -49,7 +49,9 @@ export interface SandboxOptions {
   /** The only hosts that can be reached from inside. */
   allow: string[];
   /** Stays outside the sandbox. Without it, programs inside cannot reach the model. */
-  anthropic?: {
+  model?: {
+    /** Which file in `sandbox/providers` says what is allowed and what it costs. */
+    provider: string;
     key: string;
     url: string;
     /** What the sandbox may spend, in millionths of a dollar. */

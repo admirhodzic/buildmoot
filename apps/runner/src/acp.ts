@@ -18,11 +18,15 @@ interface AcpOptions {
   meta?: object;
   /** Set for every session, because an agent's default can be to run things without asking. */
   mode: string;
+  /** For agents that would otherwise ask a model for a title. */
+  title?: string;
+  /** For agents whose commands can go on after a stop. */
+  endCommands?: () => Promise<void>;
 }
 
 export function createAcpAdapter(
   agent: SandboxProcess,
-  { meta, mode }: AcpOptions,
+  { meta, mode, title, endCommands }: AcpOptions,
 ): AgentAdapter {
   const events = new PassThrough({ objectMode: true, highWaterMark: 1000 });
   events.on("error", () => {}); // whoever reads the events gets it too
@@ -39,6 +43,11 @@ export function createAcpAdapter(
   let redirecting = false;
   let steered: string[] = []; // sent during this turn
   let ended: Error | undefined;
+  let mayHaveLeft = false; // commands that go on although the agent is done
+  const clean = async () => {
+    if (mayHaveLeft) await endCommands?.();
+    mayHaveLeft = false;
+  };
 
   const send = (message: object) =>
     void agent.input.write(
@@ -129,18 +138,19 @@ export function createAcpAdapter(
   });
   function beginTurn(text: string) {
     steered = [];
-    turn = call("session/prompt", say(text)).then(
-      ({ stopReason }) => {
+    mayHaveLeft = true;
+    turn = call("session/prompt", say(text))
+      .then(async ({ stopReason }) => {
+        if (stopReason === "cancelled") await clean();
         turn = null;
         // After a redirection the next turn follows at once, so nothing has ended.
         if (!redirecting || interrupted)
           emit({ type: "done", reason: REASONS[stopReason] ?? "finished" });
-      },
-      (error) => {
+      })
+      .catch((error) => {
         turn = null;
         events.destroy(error);
-      },
-    );
+      });
   }
 
   return {
@@ -153,6 +163,7 @@ export function createAcpAdapter(
       });
       sessionId = session.sessionId;
       await call("session/set_mode", { sessionId, modeId: mode });
+      if (title) await call("session/set_title", { sessionId, title });
       beginTurn(task);
       if (interrupted) cancel();
     },
@@ -184,6 +195,7 @@ export function createAcpAdapter(
       if (sessionId) cancel();
     },
     events: () => events,
+    endCommands: clean,
   };
 }
 

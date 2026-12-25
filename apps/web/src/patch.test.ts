@@ -6,7 +6,7 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { test, type TestContext } from "node:test";
-import { readPatch, type FileChange } from "./patch.ts";
+import { isTest, readPatch, testsFirst, type FileChange } from "./patch.ts";
 
 type Files = Record<string, { text: string | Buffer; mode?: string }>;
 
@@ -250,4 +250,26 @@ test("a patch that is cut off or not from Git is refused", () => {
     "hello",
   ])
     assert.throws(() => readPatch(bad), /not understood/, bad);
+});
+
+test("tests that were changed or removed come first", () => {
+  const yes = ["a.test.ts", "test/a.py", "src/__tests__/a.js", "FooTest.java"];
+  const no = ["latest.ts", "contest/a.ts", "src/protest.go", "attestation.md"];
+  assert.deepEqual([...yes, "spec/a_spec.rb"].filter(isTest).length, 5);
+  assert.deepEqual(no.filter(isTest), []);
+  const change = (name: string, more = "") =>
+    `diff --git a/${name} b/${name}\n${more}`;
+  const files = readPatch(
+    [
+      change("a.ts"),
+      change("b.test.ts", "new file mode 100644\n"),
+      change("c.test.ts", "deleted file mode 100644\n"),
+      change("d.test.ts"),
+      change("e.ts"),
+    ].join(""),
+  );
+  assert.deepEqual(
+    testsFirst(files).map((f) => f.path),
+    ["c.test.ts", "d.test.ts", "a.ts", "b.test.ts", "e.ts"],
+  );
 });

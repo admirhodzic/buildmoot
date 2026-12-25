@@ -69,7 +69,7 @@ export function processOf(
  */
 export async function createDockerSandbox({
   allow,
-  anthropic,
+  model,
   signal,
   lifetimeMs = 60 * 60 * 1000,
 }: SandboxOptions): Promise<Sandbox> {
@@ -98,11 +98,8 @@ export async function createDockerSandbox({
       child.stdin.end();
       await Promise.race([ended, sleep(5000, undefined, { ref: false })]);
     };
-    const { key, url, limit, onUsage } = anthropic ?? {};
-    const settings = {
-      allow,
-      anthropic: anthropic && { key, url, limit, token },
-    };
+    const { onUsage, ...rest } = model ?? {};
+    const settings = { allow, model: model && { ...rest, token } };
     child.stdin.write(`${JSON.stringify(settings)}\n`);
     let errors = "";
     child.stderr.on("data", (text) => (errors += text));
@@ -114,8 +111,9 @@ export async function createDockerSandbox({
       // One JSON object a line. Only the proxy writes here, and nothing in the sandbox can.
       createInterface({ input: child.stdout }).on("line", (line) => {
         const { ready, spent, limited, ...entry } = JSON.parse(line);
-        // An older proxy does not know about limits, and would let a run spend without one.
-        if (ready && entry.limit !== limit) reject(new SandboxOutdated());
+        // An older proxy does not understand these settings, so its rules and limits may not hold.
+        if (ready && entry.limit !== model?.limit)
+          reject(new SandboxOutdated());
         else if (ready) resolve();
         if (spent !== undefined) onUsage?.({ spent, limited });
       });

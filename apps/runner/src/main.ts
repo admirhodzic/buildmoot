@@ -3,6 +3,7 @@ import { readFileSync } from "node:fs";
 import { setTimeout as sleep } from "node:timers/promises";
 import {
   claimCheckout,
+  claimMerge,
   claimPublication,
   claimRun,
   createPool,
@@ -10,13 +11,18 @@ import {
   failAbandonedPublications,
   failAbandonedRuns,
   finishCheckout,
+  finishMerge,
   finishPublication,
+  MergeEnded,
   migrate,
   PublicationEnded,
+  readStep,
+  releaseMerge,
+  requeueAbandonedMerges,
 } from "@buildmoot/db";
-import { reportError } from "@buildmoot/shared";
+import { providerUrl, reportError } from "@buildmoot/shared";
+import { agentKinds } from "./agents.ts";
 import { runCheckout } from "./checkout.ts";
-import { startClaude } from "./claude.ts";
 import {
   createDockerSandbox,
   dockerProblem,
@@ -25,6 +31,7 @@ import {
 } from "./docker.ts";
 import type { GitHubApp } from "./github.ts";
 import { beat, signOff } from "./heartbeat.ts";
+import { runMerge } from "./merge.ts";
 import { publish } from "./publish.ts";
 import { runAgent } from "./run.ts";
 
@@ -47,9 +54,9 @@ const app: GitHubApp | null =
       }
     : null;
 const vault = createVault(env.KEY_ENCRYPTION_KEY);
-const anthropicUrl = env.ANTHROPIC_URL || "https://api.anthropic.com";
-const model = env.CLAUDE_MODEL || "claude-sonnet-5-6";
-const RUNS_AT_ONCE = 2;
+const kinds = agentKinds(env);
+/** On this computer, for all workspaces together. Each sandbox can use up to 2 GB of memory. */
+const RUNS_AT_ONCE = Number(env.RUNS_AT_ONCE) || 3;
 const allow = (
   env.SANDBOX_ALLOW || "registry.npmjs.org,pypi.org,files.pythonhosted.org"
 ).split(",");
@@ -92,30 +99,52 @@ const runs = Array.from({ length: RUNS_AT_ONCE }, () =>
       pool,
       runnerId: id,
       vault,
-      anthropicUrl,
+      urlOf: (provider) => providerUrl(provider, env),
+      kinds,
       minutes: 30,
-      createAgent: (sandbox, options) =>
-        startClaude(sandbox, { ...options, model }),
     });
   }),
 );
-const publications = repeat(1, async () => {
-  const job = ready ? await claimPublication(pool, id) : null;
-  if (!job) return;
-  const result = await publish(job, app, stop.signal);
+/** Saves a result. The database may go away for a moment, so it tries for a while. */
+async function save(
+  work: () => Promise<void>,
+  isOver: (error: unknown) => boolean,
+) {
   for (let attempt = 1; ; attempt++) {
     try {
-      return await finishPublication(pool, id, job, result);
+      return await work();
     } catch (error) {
-      if (attempt === 5 || error instanceof PublicationEnded) throw error;
+      if (isOver(error)) return; // someone took it back, or another runner has it now
+      if (attempt === 5) throw error;
       await sleep(attempt * 1000);
     }
   }
+}
+const merges = repeat(1, async () => {
+  const job = ready ? await claimMerge(pool, id) : null;
+  if (!job) return;
+  const result = await runMerge(job, { ...sandboxes, pool, minutes: 20 });
+  await save(
+    () =>
+      result ? finishMerge(pool, id, job, result) : releaseMerge(pool, id, job),
+    (error) => error instanceof MergeEnded,
+  );
+});
+const publications = repeat(1, async () => {
+  const job = ready ? await claimPublication(pool, id) : null;
+  if (!job) return;
+  const read = async (step: string) => (await readStep(pool, step)).patch;
+  const result = await publish(job, app, stop.signal, read);
+  await save(
+    () => finishPublication(pool, id, job, result),
+    (error) => error instanceof PublicationEnded,
+  );
 });
 const abandoned = repeat(10, async () => {
   if (!ready) return;
   await failAbandonedRuns(pool);
   await failAbandonedPublications(pool);
+  await requeueAbandonedMerges(pool);
 });
 const cleanUp = repeat(600, () => removeExpiredSandboxes());
 if (!app)
@@ -137,7 +166,7 @@ void dockerVersion().then(
 );
 
 await Promise.all([
-  ...[heartbeat, checkouts, publications, ...runs, abandoned, cleanUp],
+  ...[heartbeat, checkouts, merges, publications, ...runs, abandoned, cleanUp],
 ]);
 await signOff(pool, id).catch((error: unknown) => reportError("runner", error));
 await pool.end();

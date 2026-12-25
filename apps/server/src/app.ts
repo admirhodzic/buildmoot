@@ -15,9 +15,16 @@ import {
   RunNotFound,
   SessionExists,
   SessionNotFound,
+  TaskNotFound,
+  TaskProblem,
   type Pool,
 } from "@buildmoot/db";
-import { reportError, type ClientError, type Health } from "@buildmoot/shared";
+import {
+  aKeyOf,
+  reportError,
+  type ClientError,
+  type Health,
+} from "@buildmoot/shared";
 import { addApi } from "./api.ts";
 import { addSignIn } from "./auth.ts";
 import type { Config } from "./config.ts";
@@ -63,27 +70,27 @@ export function createApp(
     if (error instanceof RunActive) {
       return reply
         .code(409)
-        .send({ error: "An agent is already working in this session" });
+        .send({ error: "An agent is already working on this" });
     }
     if (error instanceof RunClosed) {
       return reply.code(409).send({
-        error:
-          "Claude is ending this run, so it did not get your message. Send it again in a moment.",
+        error: `${error.agent} is ending this run, so it did not get your message. Send it again in a moment.`,
       });
     }
-    if (error instanceof CannotPublish)
+    if (error instanceof CannotPublish || error instanceof TaskProblem)
       return reply.code(409).send({ error: error.message });
     if (error instanceof AccountNotFound)
       return reply.code(422).send({ error: error.message });
     if (error instanceof KeyMissing) {
-      return reply
-        .code(409)
-        .send({ error: "This workspace needs an Anthropic key first" });
+      return reply.code(409).send({
+        error: `This workspace needs ${aKeyOf(error.provider)} first`,
+      });
     }
     if (
       error instanceof SessionNotFound ||
       error instanceof ProjectNotFound ||
-      error instanceof RunNotFound
+      error instanceof RunNotFound ||
+      error instanceof TaskNotFound
     ) {
       return reply.code(404).send({ error: "Not found" });
     }
@@ -156,7 +163,8 @@ export function createApp(
   // In development Vite serves the web app. A deployment serves the built files from here.
   if (existsSync(WEB)) {
     app.register(fastifyStatic, { root: WEB });
-    app.get("/sessions/:id", (_request, reply) => reply.sendFile("index.html"));
+    for (const page of ["/sessions/:id", "/settings", "/settings/:part"])
+      app.get(page, (_request, reply) => reply.sendFile("index.html"));
   }
   return app;
 }

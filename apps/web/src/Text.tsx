@@ -30,7 +30,7 @@ export const AgentText = memo(({ text }: { text: string }) => (
         ),
       }}
     >
-      {text}
+      {text.replace(/^\W*NEEDS A PERSON:\W*/gm, "**Question:** ")}
     </Markdown>
   </div>
 ));

@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
 import type { Health } from "@buildmoot/shared";
+import { Pill } from "./ui.tsx";
 
 type State = "checking" | "ok" | "down" | "unknown";
 const LABEL: Record<State, string> = {
@@ -21,8 +22,8 @@ async function loadHealth(signal: AbortSignal): Promise<Record<string, State>> {
   }
 }
 
-/** Shows whether each part of Buildmoot is running. */
-export function Status() {
+/** Whether each part of Buildmoot is running, looked up again every few seconds. */
+export function useHealth(): Record<string, State> {
   const [parts, setParts] = useState<Record<string, State>>({
     Backend: "checking",
     Database: "checking",
@@ -45,17 +46,26 @@ export function Status() {
     };
   }, []);
 
+  return parts;
+}
+
+const TONES = {
+  checking: "quiet",
+  ok: "good",
+  down: "bad",
+  unknown: "quiet",
+} as const;
+
+/** Shows whether each part of Buildmoot is running. */
+export function Status() {
   return (
-    <section>
-      <h2>System status</h2>
-      <dl aria-live="polite">
-        {Object.entries(parts).map(([name, state]) => (
-          <div key={name}>
-            <dt>{name}</dt>
-            <dd data-state={state}>{LABEL[state]}</dd>
-          </div>
-        ))}
-      </dl>
-    </section>
+    <ul className="rows" aria-live="polite">
+      {Object.entries(useHealth()).map(([name, state]) => (
+        <li key={name}>
+          <span>{name}</span>
+          <Pill tone={TONES[state]}>{LABEL[state]}</Pill>
+        </li>
+      ))}
+    </ul>
   );
 }

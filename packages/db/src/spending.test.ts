@@ -12,19 +12,21 @@ import {
 const KEY = "sk-ant-secret-abcd";
 
 test("an encrypted key opens only with the same secret, for the same workspace, unchanged", () => {
-  const encrypted = testVault.close("w1", KEY);
-  assert.equal(testVault.open("w1", encrypted), KEY);
+  const encrypted = testVault.close("w1", "anthropic", KEY);
+  assert.equal(testVault.open("w1", "anthropic", encrypted), KEY);
   assert.ok(!encrypted.includes("secret"));
-  assert.notDeepEqual(testVault.close("w1", KEY), encrypted);
-  assert.throws(() => testVault.open("w2", encrypted));
+  assert.notDeepEqual(testVault.close("w1", "anthropic", KEY), encrypted);
+  assert.throws(() => testVault.open("w2", "anthropic", encrypted));
   const other = db.createVault(Buffer.alloc(32, 8).toString("base64"))!;
-  assert.throws(() => other.open("w1", encrypted));
+  assert.throws(() => other.open("w1", "anthropic", encrypted));
   for (const i of [1, 13, encrypted.length - 1]) {
     const changed = Buffer.from(encrypted);
     changed[i]! ^= 1;
-    assert.throws(() => testVault.open("w1", changed));
+    assert.throws(() => testVault.open("w1", "anthropic", changed));
   }
-  assert.throws(() => testVault.open("w1", encrypted.subarray(0, 20)));
+  assert.throws(() =>
+    testVault.open("w1", "anthropic", encrypted.subarray(0, 20)),
+  );
 
   assert.equal(db.createVault(undefined), null);
   assert.throws(() => db.createVault("c2hvcnQ="), /32 bytes/);
@@ -40,26 +42,48 @@ test("only owners change a workspace's key and limit, and nobody can read the ke
   const { workspaceId } = ana;
   const read = (who: typeof ana) =>
     db.readSpending(pool, who.actor.id, workspaceId);
-  assert.deepEqual(await read(ben), { key: null, runLimit: 5_000_000 });
+  assert.deepEqual(await read(ben), { keys: [], runLimit: 5_000_000 });
 
   for (const { actor } of [ben, eve]) {
     for (const attempt of [
       () => db.requireOwner(pool, actor.id, workspaceId),
-      () => db.saveKey(pool, testVault, actor.id, workspaceId, "stolen"),
-      () => db.removeKey(pool, actor.id, workspaceId),
+      () =>
+        db.saveKey(
+          pool,
+          testVault,
+          actor.id,
+          workspaceId,
+          "anthropic",
+          "stolen",
+        ),
+      () => db.removeKey(pool, actor.id, workspaceId, "anthropic"),
       () => db.setRunLimit(pool, actor.id, workspaceId, 10_000),
     ])
       await assert.rejects(attempt, db.ProjectNotFound);
   }
   await assert.rejects(read(eve), db.ProjectNotFound);
 
-  await db.saveKey(pool, testVault, ana.actor.id, workspaceId, "first-key");
-  await db.saveKey(pool, testVault, ana.actor.id, workspaceId, KEY);
+  await db.saveKey(
+    pool,
+    testVault,
+    ana.actor.id,
+    workspaceId,
+    "anthropic",
+    "first-key",
+  );
+  await db.saveKey(
+    pool,
+    testVault,
+    ana.actor.id,
+    workspaceId,
+    "anthropic",
+    KEY,
+  );
   await db.setRunLimit(pool, ana.actor.id, workspaceId, 20_000);
   const spending = await read(ben);
   assert.equal(spending.runLimit, 20_000);
-  assert.equal(spending.key?.hint, "abcd");
-  assert.equal(spending.key?.addedBy, "user1");
+  assert.equal(spending.keys[0]?.hint, "abcd");
+  assert.equal(spending.keys[0]?.addedBy, "user1");
   assert.ok(!JSON.stringify(spending).includes("secret"));
   const { rows } = await pool.query(
     "SELECT provider_key::text AS row, encode(encrypted, 'escape') AS bytes FROM provider_key",
@@ -67,8 +91,8 @@ test("only owners change a workspace's key and limit, and nobody can read the ke
   assert.equal(rows.length, 1);
   assert.ok(!JSON.stringify(rows).includes("secret"));
 
-  await db.removeKey(pool, ana.actor.id, workspaceId);
-  assert.equal((await read(ana)).key, null);
+  await db.removeKey(pool, ana.actor.id, workspaceId, "anthropic");
+  assert.deepEqual((await read(ana)).keys, []);
 });
 
 test("a run uses its own workspace's key, and the limit from when it was requested", async (t) => {
@@ -78,13 +102,13 @@ test("a run uses its own workspace's key, and the limit from when it was request
   const start = async (name: string, githubId: number, key: string) => {
     const { actor, workspaceId } = await addMember(pool, name, githubId);
     const projectId = await addProject(pool, actor.id, workspaceId);
-    await db.removeKey(pool, actor.id, workspaceId);
+    await db.removeKey(pool, actor.id, workspaceId, "anthropic");
     const sessionId = randomUUID();
     const request = () => ({ sessionId, key: randomUUID(), actor });
     await db.createSession(pool, request(), workspaceId, "Goal");
     const begin = () => db.startRun(pool, request(), projectId, "Do it");
     await assert.rejects(begin, db.KeyMissing);
-    await db.saveKey(pool, testVault, actor.id, workspaceId, key);
+    await db.saveKey(pool, testVault, actor.id, workspaceId, "anthropic", key);
     const { runId } = await begin();
     await db.setRunLimit(pool, actor.id, workspaceId, 10_000);
     return { runId, actor, workspaceId };
@@ -102,6 +126,6 @@ test("a run uses its own workspace's key, and the limit from when it was request
   );
   await assert.rejects(db.openKey(pool, testVault, ana.runId));
 
-  await db.removeKey(pool, ben.actor.id, ben.workspaceId);
+  await db.removeKey(pool, ben.actor.id, ben.workspaceId, "anthropic");
   assert.equal(await db.openKey(pool, testVault, ben.runId), null);
 });
