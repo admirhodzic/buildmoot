@@ -1,4 +1,5 @@
 import { createReadStream } from "node:fs";
+import { stat } from "node:fs/promises";
 import type { Changes, CheckoutJob } from "@buildmoot/db";
 import { reportError, type Checkout } from "@buildmoot/shared";
 import {
@@ -39,7 +40,10 @@ export async function openRepository(
        git rev-parse HEAD`,
       {
         args: [branch, REPOSITORY],
-        input: createReadStream(file),
+        input: {
+          size: (await stat(file)).size,
+          stream: createReadStream(file),
+        },
         onOutput: (t) => (output += t),
       },
     );

@@ -136,8 +136,11 @@ async function setup(t: TestContext) {
         { name: "test" }),
         model: { url: "", token: "" },
         async exec(script, { args, input, onOutput } = {}) {
-          let given = "";
-          for await (const part of input ?? []) given += part;
+          const parts: Buffer[] = [];
+          for await (const part of input?.stream ?? [])
+            parts.push(Buffer.from(part));
+          const given = Buffer.concat(parts);
+          assert.equal(given.length, input?.size ?? 0);
           state.scripts.push(script);
           if (script.includes("node -e")) {
             mkdirSync(state.files, { recursive: true });
@@ -159,7 +162,7 @@ async function setup(t: TestContext) {
             return 0;
           }
           if (script.includes("mkdir -p /tmp/combine"))
-            state.inputs.push(given);
+            state.inputs.push(String(given));
           if (script.includes("base64")) {
             await sleep(state.saveMs, undefined, { signal });
             const encoded = Buffer.from(state.patch).toString("base64");

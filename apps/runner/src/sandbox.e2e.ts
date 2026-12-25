@@ -4,6 +4,7 @@ import assert from "node:assert/strict";
 import { execFileSync, spawn } from "node:child_process";
 import { once } from "node:events";
 import type { AddressInfo } from "node:net";
+import { PassThrough } from "node:stream";
 import { setTimeout as sleep } from "node:timers/promises";
 import { after, before, describe, test } from "node:test";
 import {
@@ -292,6 +293,27 @@ describe("sandbox", { concurrency: 2 }, () => {
       await sandbox.exec(many, { cwd: FILES });
       const some = await collectFiles(sandbox, given);
       assert.ok(some.files.length <= 200 && some.unsaved.length > 0);
+    } finally {
+      await sandbox.remove();
+    }
+  });
+
+  test("a script gets all of its input, and its end even if Docker loses it", async () => {
+    const sandbox = await createDockerSandbox({ allow: [], signal });
+    try {
+      const read = async (size: number, content: string) => {
+        let output = "";
+        const stream = new PassThrough();
+        stream.write(content); // and never ends
+        const script = 'cat; echo "$1"; exit 7';
+        const code = await sandbox.exec(script, {
+          ...{ args: ["a b"], input: { size, stream } },
+          onOutput: (text) => (output += text),
+        });
+        return [code, output];
+      };
+      assert.deepEqual(await read(0, ""), [7, "a b\n"]);
+      assert.deepEqual(await read(3, "ž\n"), [7, "ž\na b\n"]);
     } finally {
       await sandbox.remove();
     }

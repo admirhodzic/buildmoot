@@ -12,6 +12,8 @@ import {
 
 const IMAGE = "buildmoot-sandbox";
 const LABEL = "buildmoot.expires";
+/** Gives a script exactly as many bytes as its input has. */
+const READ = `size=$1 script=$2; shift 2; head -c "$size" | sh -c "$script" sh "$@"`;
 
 interface RunOptions {
   input?: Readable;
@@ -187,9 +189,12 @@ export async function createDockerSandbox({
         cwd,
         name,
       ];
-      const shell = ["sh", "-c", script, "sh", ...args];
-      return (await run([...command, ...shell], { input, onOutput, signal }))
-        .code;
+      // Docker can lose the end of an input that ends at once. `head` does not wait for that.
+      const shell = input
+        ? ["sh", "-c", READ, "sh", String(input.size), script, ...args]
+        : ["sh", "-c", script, "sh", ...args];
+      const options = { input: input?.stream, onOutput, signal };
+      return (await run([...command, ...shell], options)).code;
     },
   };
 }

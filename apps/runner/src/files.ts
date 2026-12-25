@@ -2,7 +2,7 @@ import { createHash } from "node:crypto";
 import { Readable } from "node:stream";
 import type { GivenFile, MadeFile } from "@buildmoot/db";
 import { MAX_FILE, MAX_FILES, sizeName, type FileRef } from "@buildmoot/shared";
-import type { Sandbox } from "./sandbox.ts";
+import { inputOf, type Sandbox } from "./sandbox.ts";
 
 /** Where an agent finds the session's files, and where it leaves what people should get. */
 export const FILES = "/work/files";
@@ -30,14 +30,20 @@ export async function putFiles(
   files: GivenFile[],
   folder: string,
 ): Promise<string[]> {
+  const line = (name: string, data: string) =>
+    `${JSON.stringify({ name, folder, data })}\n`;
   const lines = function* () {
     for (const { name, content } of files)
-      yield `${JSON.stringify({ name, folder, data: content.toString("base64") })}\n`;
+      yield line(name, content.toString("base64"));
   };
+  let size = 0;
+  for (const { name, content } of files)
+    size +=
+      Buffer.byteLength(line(name, "")) + 4 * Math.ceil(content.length / 3);
   let output = "";
   const exit = await sandbox.exec('mkdir -p "$2" "$3" && node -e "$1" "$2"', {
     args: [PUT, FILES, SCRATCH],
-    input: Readable.from(lines(), { objectMode: false }),
+    input: { size, stream: Readable.from(lines(), { objectMode: false }) },
     onOutput: (t) => (output += t),
   });
   if (exit !== 0)
@@ -65,7 +71,7 @@ export async function collectFiles(
   let length = 0;
   const exit = await sandbox.exec('node -e "$1" "$2" 2>/dev/null', {
     args: [COLLECT, FILES],
-    input: Readable.from([JSON.stringify(settings)], { objectMode: false }),
+    input: inputOf(JSON.stringify(settings)),
     onOutput(text) {
       // The agent had full control in there, so the size is checked here as well.
       if ((length += text.length) <= 2 * MAX_MADE) parts.push(text);

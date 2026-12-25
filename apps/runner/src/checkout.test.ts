@@ -108,8 +108,8 @@ test("a checkout says what went wrong and always removes its sandbox", async (t)
           model: { url: "", token: "" },
           start: () => assert.fail("a checkout has no agent"),
           async exec(script, { input, onOutput } = {}) {
-            input?.resume();
-            if (input) await once(input, "close");
+            input?.stream.resume();
+            if (input) await once(input.stream, "close");
             onOutput?.(
               script === "setup" ? "x".repeat(100_000) : "a".repeat(40),
             );

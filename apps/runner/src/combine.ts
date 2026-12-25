@@ -1,7 +1,6 @@
-import { Readable } from "node:stream";
 import type { SavedWork } from "@buildmoot/db";
 import { REPOSITORY, StartNotFound } from "./checkout.ts";
-import type { Sandbox } from "./sandbox.ts";
+import { inputOf, type Sandbox } from "./sandbox.ts";
 
 /** A session's code: the commit it started from, and a Git patch with everything since. */
 export interface Code {
@@ -37,9 +36,8 @@ export async function openCode(
   work?: SavedWork,
 ): Promise<Opened> {
   const put = async (name: string, content: Buffer) => {
-    const input = Readable.from([content], { objectMode: false });
     const script = 'mkdir -p /tmp/combine && cat > "/tmp/combine/$1"';
-    if (await sandbox.exec(script, { args: [name], input }))
+    if (await sandbox.exec(script, { args: [name], input: inputOf(content) }))
       throw new Error("The sandbox did not take the code");
   };
   await put("code", code.patch);

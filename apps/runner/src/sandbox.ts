@@ -1,10 +1,21 @@
-import type { Readable, Writable } from "node:stream";
+import { Readable, type Writable } from "node:stream";
+
+/** What a script reads. The size tells it where the end is, because Docker sometimes does not. */
+export interface Input {
+  size: number;
+  stream: Readable;
+}
+export const inputOf = (content: string | Buffer): Input => {
+  const bytes = Buffer.from(content);
+  const stream = Readable.from([bytes], { objectMode: false });
+  return { size: bytes.length, stream };
+};
 
 export interface ExecOptions {
   /** Values for $1, $2… in the script, so that they are never read as code. */
   args?: string[];
   cwd?: string;
-  input?: Readable;
+  input?: Input;
   onOutput?: (text: string) => void;
 }
 
