@@ -141,7 +141,8 @@ function useSessions(workspaceId: string | undefined, page: string) {
       document.removeEventListener("visibilitychange", load);
     };
   }, [load]);
-  return state && state.of === workspaceId ? state.list : undefined;
+  const sessions = state?.of === workspaceId ? state?.list : undefined;
+  return { sessions, reload: load };
 }
 
 interface ShellProps {
@@ -164,7 +165,7 @@ function Shell({ me, route, problem, onRead, onSignedOut }: ShellProps) {
     setChosen(id);
   }, []);
   const page = route.page === "session" ? route.id : route.page;
-  const sessions = useSessions(workspace?.id, page);
+  const { sessions, reload } = useSessions(workspace?.id, page);
   useEffect(() => setOpen(false), [route]);
   const signOut = async () => {
     const r = await fetch("/auth/sign-out", { method: "POST" }).catch(
@@ -291,7 +292,7 @@ function Shell({ me, route, problem, onRead, onSignedOut }: ShellProps) {
               />
             </div>
           )}
-          <Page {...{ me, route, workspace, sessions, choose }} />
+          <Page {...{ me, route, workspace, sessions, choose, reload }} />
         </div>
       </MenuContext>
     </div>
@@ -304,14 +305,18 @@ interface PageProps {
   workspace?: Workspace;
   sessions?: SessionSummary[];
   choose: (workspaceId: string) => void;
+  /** Looks the sessions up again. */
+  reload: () => void;
 }
-function Page({ me, route, workspace, sessions, choose }: PageProps) {
+function Page(props: PageProps) {
+  const { me, route, workspace, sessions, choose, reload } = props;
   if (route.page === "session")
     return (
       <Session
         key={route.id}
         {...{ id: route.id, view: route.view, me }}
         onWorkspace={choose}
+        onRenamed={reload}
       />
     );
   if (!workspace)

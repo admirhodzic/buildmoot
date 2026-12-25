@@ -16,8 +16,8 @@ export const plural = (n: number, one: string, many = `${one}s`) =>
 /** The first line of a longer text. */
 export const firstLine = (text: string) => text.trim().split("\n")[0]!;
 
-/** What people call a session. A chat has no goal, so it has no name before its first message. */
-export const nameOfSession = (text: string) => firstLine(text) || "New chat";
+/** What people call a session. A chat has no name before its first message. */
+export const nameOfSession = (name: string) => name || "New chat";
 
 /** One of six colours that always goes with the same name. */
 export const hueOf = (name: string) =>

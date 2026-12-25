@@ -6,6 +6,7 @@ import fastifyStatic from "@fastify/static";
 import fastifyWebsocket from "@fastify/websocket";
 import Fastify, { type FastifyError, type FastifyInstance } from "fastify";
 import {
+  CannotDelete,
   CannotPublish,
   FileNotFound,
   FileProblem,
@@ -80,6 +81,7 @@ export function createApp(
       });
     }
     if (
+      error instanceof CannotDelete ||
       error instanceof CannotPublish ||
       error instanceof TaskProblem ||
       error instanceof FileProblem

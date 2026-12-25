@@ -73,6 +73,9 @@ A session shows the conversation on one side, and its tasks and code on the othe
 - Not saved with the code: files that Git ignores, and new files that the setup command made.
 - Changes over 5 MB cannot be saved, and the run then fails.
 - A session stays on the commit it started from. To work on newer code, start a new session.
+- **A session gets a short name** from its goal or its first message. A small model writes it: Claude Haiku 5.5, or GPT-6 Luna if there is no Anthropic key or it does not work. For that, the server sends the beginning of the text, at most 4,000 characters, to that provider with the workspace's key. This happens in chats without an agent too. It costs about a hundredth of a cent, which the session's costs do not include. If the first message is only a greeting, the next ones are tried, up to the fifth. Without a key, or if both providers refuse, the name is the beginning of the text.
+- **Rename session**, in the menu at the top of a session, is for everyone in the workspace. The conversation shows who renamed it. The session then keeps that name until someone changes it again.
+- **Delete session**, in the menu at the top of a session, is for the person who started it and for owners. It removes the session for everyone, with its messages, tasks, files and the agents' work, and cannot be undone. Agents have to be stopped first. Pull requests and branches on GitHub stay, and older database backups still have the session.
 
 ## Files and documents
 

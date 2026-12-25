@@ -138,6 +138,14 @@ export interface Note {
     | Payload<"merge.finished">["result"];
   merge?: Payload<"merge.finished">;
 }
+/** Someone gave the session another name. */
+export interface Renamed {
+  kind: "renamed";
+  seq: number;
+  by: string;
+  at: string;
+  name: string;
+}
 /** One task's work in the session's code. */
 export interface Step {
   run: Run;
@@ -160,7 +168,7 @@ export function published(steps: Step[]): {
 }
 
 export interface Conversation {
-  items: (Run | Message | Note | FileNote)[];
+  items: (Run | Message | Note | FileNote | Renamed)[];
   runs: Run[];
   /** The session's code in each repository, oldest step first. */
   code: Map<string, Step[]>;
@@ -197,6 +205,11 @@ export function toConversation(events: SessionEvent[]): Conversation {
       };
       messages.set(seq, message);
       items.push(message);
+      continue;
+    }
+    if (type === "session.named") {
+      if (actor.type === "person")
+        items.push({ kind: "renamed", ...about, name: payload.name });
       continue;
     }
     const fileNote = toFileNote(event);

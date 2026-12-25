@@ -33,12 +33,22 @@ function useFollowEnd(isShown: boolean, content: unknown) {
 
 /** What people and agents said and did, oldest first. */
 export function Thread({ isShown }: { isShown: boolean }) {
-  const { conversation, details } = useSession();
+  const { conversation, details, name, nameOf: person } = useSession();
   const { box, onScroll } = useFollowEnd(isShown, conversation);
   const { items } = conversation;
+  const goal = details.goal.trim();
+  /** The name or the first request can say all of it. */
+  const isShownElsewhere =
+    goal === name ||
+    items.some((item) => item.kind === "run" && item.task.trim() === goal);
   return (
     <div className="thread" ref={box} onScroll={onScroll}>
-      <LongGoal goal={details.goal} />
+      {goal && !isShownElsewhere && (
+        <div className="goal">
+          <strong>Goal</strong>
+          <LongText text={goal} />
+        </div>
+      )}
       {items.length === 0 && (
         <p className="empty">
           Nothing has happened yet. Write to people here, or mention an agent to
@@ -49,7 +59,11 @@ export function Thread({ isShown }: { isShown: boolean }) {
         {items.map((item) => (
           <li
             key={item.seq}
-            className={item.kind === "file" ? "note" : item.kind}
+            className={
+              item.kind === "file" || item.kind === "renamed"
+                ? "note"
+                : item.kind
+            }
           >
             {item.kind === "message" && <Said message={item} />}
             {item.kind === "run" && (
@@ -60,21 +74,17 @@ export function Thread({ isShown }: { isShown: boolean }) {
             )}
             {item.kind === "note" && <Noted note={item} />}
             {item.kind === "file" && <NotedFile note={item} />}
+            {item.kind === "renamed" && (
+              <Line icon="edit" at={item.at}>
+                {person(item.by)} renamed the session to “{item.name}”
+              </Line>
+            )}
           </li>
         ))}
       </ol>
     </div>
   );
 }
-
-/** The header has only the first line of it. */
-const LongGoal = ({ goal }: { goal: string }) =>
-  goal.trim().includes("\n") || goal.length > 90 ? (
-    <div className="goal">
-      <strong>Goal</strong>
-      <LongText text={goal} />
-    </div>
-  ) : null;
 
 function Said({ message }: { message: Message }) {
   const { nameOf: person, list } = useSession();

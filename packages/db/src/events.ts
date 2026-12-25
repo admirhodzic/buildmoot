@@ -7,12 +7,16 @@ import type {
   SessionEvent,
   SessionSummary,
 } from "@buildmoot/shared";
+import { shortName } from "@buildmoot/shared";
 import { checkFiles } from "./files.ts";
 import { transaction, type Pool, type Transaction } from "./index.ts";
+import type { Vault } from "./spending.ts";
 
 /** The session does not exist, or the person is not in its workspace. Callers cannot tell which. */
 export class SessionNotFound extends Error {}
 export class SessionExists extends Error {}
+/** Why this session cannot be deleted now, in words for people. */
+export class CannotDelete extends Error {}
 /** The key was already used in this session for something else. */
 export class KeyReused extends Error {}
 
@@ -157,10 +161,148 @@ export function postMessage(
   });
 }
 
+/**
+ * Deletes a session with everything in it, for good. Whoever started it can do that, and the owners of
+ * its workspace. What is on GitHub stays there.
+ */
+export function deleteSession(
+  pool: Pool,
+  personId: string,
+  sessionId: string,
+): Promise<void> {
+  return transaction(pool, async (client) => {
+    // Nothing new can start in the session while its row is locked.
+    const { rows } = await client.query<{ may: boolean }>(
+      `SELECT EXISTS (SELECT FROM member m WHERE m.workspace_id = s.workspace_id AND m.person_id = $2 AND m.role = 'owner')
+         OR EXISTS (SELECT FROM event WHERE session_id = s.id AND seq = 1 AND actor_id = $2::text) AS may
+       FROM session s WHERE id = $1 AND ${IS_MEMBER} FOR UPDATE`,
+      [sessionId, personId],
+    );
+    if (!rows[0]) throw new SessionNotFound();
+    if (!rows[0].may)
+      throw new CannotDelete(
+        "Only the person who started this session and the workspace's owners can delete it.",
+      );
+    const { rowCount } = await client.query(
+      `SELECT FROM run WHERE session_id = $1 AND status IN ('queued', 'running')
+       UNION ALL SELECT FROM merge WHERE session_id = $1 AND status IN ('queued', 'running')
+       UNION ALL SELECT FROM publication WHERE session_id = $1 AND status IN ('queued', 'running')`,
+      [sessionId],
+    );
+    if (rowCount)
+      throw new CannotDelete(
+        "Something in this session is still at work. Stop it or wait for it, and then delete the session.",
+      );
+    // People type in a text without the session's lock.
+    await client.query("SELECT FROM file WHERE session_id = $1 FOR UPDATE", [
+      sessionId,
+    ]);
+    // In one statement, because these tables point at each other. The events go with the session.
+    await client.query(
+      `WITH files AS (SELECT id FROM file WHERE session_id = $1),
+         runs AS (SELECT id FROM run WHERE session_id = $1),
+         a AS (DELETE FROM file_update WHERE file_id IN (SELECT id FROM files)),
+         b AS (DELETE FROM file_comment WHERE file_id IN (SELECT id FROM files)),
+         c AS (DELETE FROM file_version WHERE file_id IN (SELECT id FROM files)),
+         d AS (DELETE FROM file WHERE session_id = $1),
+         e AS (DELETE FROM finding WHERE review_id IN (SELECT id FROM runs)),
+         f AS (DELETE FROM merge WHERE session_id = $1),
+         g AS (DELETE FROM publication WHERE session_id = $1),
+         h AS (DELETE FROM session_code WHERE session_id = $1),
+         i AS (DELETE FROM code_step WHERE session_id = $1),
+         j AS (DELETE FROM run_changes WHERE run_id IN (SELECT id FROM runs)),
+         k AS (DELETE FROM run WHERE session_id = $1),
+         l AS (DELETE FROM task WHERE session_id = $1),
+         m AS (DELETE FROM presence WHERE session_id = $1),
+         n AS (DELETE FROM command WHERE session_id = $1)
+       DELETE FROM session WHERE id = $1`,
+      [sessionId],
+    );
+    // Pages that have it open then notice that it is gone.
+    await client.query("SELECT pg_notify('session', $1)", [sessionId]);
+  });
+}
+
 /** The goal of session `s`. A chat begins without one, and then its first message says what it is about. */
 export const NAME = `CASE WHEN btrim(s.goal, E' \\n\\r\\t') <> '' THEN s.goal ELSE coalesce(
   (SELECT coalesce(payload->>'text', payload->>'task') FROM event
    WHERE session_id = s.id AND type IN ('message.posted', 'run.requested') ORDER BY seq LIMIT 1), '') END`;
+
+/** After this many messages without a clear topic, a session keeps the name that its text gives it. */
+const TRIES = 5;
+
+/** What a session without a short name is about, and the keys of its workspace. Null if it needs no name. */
+export async function readUnnamed(
+  pool: Pool,
+  vault: Vault,
+  sessionId: string,
+): Promise<{ text: string; keys: Record<string, string> } | null> {
+  const { rows } = await pool.query<{
+    goal: string;
+    workspace_id: string;
+    said: string[];
+    keys: { provider: string; encrypted: string }[];
+  }>(
+    `SELECT s.goal, s.workspace_id,
+       ARRAY(SELECT coalesce(payload->>'text', payload->>'task') FROM event
+         WHERE session_id = s.id AND type IN ('message.posted', 'run.requested') AND actor_type = 'person'
+         ORDER BY seq LIMIT ${TRIES + 1}) AS said,
+       (SELECT coalesce(json_agg(json_build_object('provider', provider, 'encrypted', encode(encrypted, 'base64'))), '[]')
+        FROM provider_key WHERE workspace_id = s.workspace_id) AS keys
+     FROM session s WHERE s.id = $1 AND s.name IS NULL`,
+    [sessionId],
+  );
+  const session = rows[0];
+  if (!session || session.said.length > TRIES) return null;
+  const { goal, said, workspace_id: workspaceId } = session;
+  const text = (goal.trim() ? [goal] : said).join("\n\n").trim();
+  if (!text) return null;
+  const keys = session.keys.map(({ provider, encrypted }) => [
+    provider,
+    vault.open(workspaceId, provider, Buffer.from(encrypted, "base64")),
+  ]);
+  return { text: text.slice(0, 4000), keys: Object.fromEntries(keys) };
+}
+
+/** Gives a session its short name, unless it has one. */
+export function nameSession(
+  pool: Pool,
+  sessionId: string,
+  name: string,
+): Promise<object> {
+  const actor = { type: "system", id: "buildmoot" } as const;
+  const command = { sessionId, key: "name", actor, name: "nameSession" };
+  return runCommand(
+    pool,
+    { ...command, input: {} },
+    async ({ client, append }) => {
+      const { rowCount } = await client.query(
+        "UPDATE session SET name = $2 WHERE id = $1 AND name IS NULL",
+        [sessionId, clean(name)],
+      );
+      if (rowCount) await append("session.named", { name });
+      return {};
+    },
+  );
+}
+
+/** Gives a session the name that a person chose. It then keeps it until someone chooses another. */
+export function renameSession(
+  pool: Pool,
+  target: { sessionId: string; key: string; actor: Actor },
+  newName: string,
+): Promise<object> {
+  const name = clean(newName).trim();
+  const command = { ...target, name: "renameSession", input: { name } };
+  return runCommand(pool, command, async ({ client, append }) => {
+    const { rowCount } = await client.query(
+      "UPDATE session SET name = $2 WHERE id = $1 AND name IS DISTINCT FROM $2",
+      [target.sessionId, name],
+    );
+    if (rowCount) await append("session.named", { name });
+    return {};
+  });
+}
 
 /** How many tasks of session `s` have a newest run like this. */
 const countTasks = (
@@ -176,7 +318,7 @@ export async function listSessions(
   workspaceId: string,
 ): Promise<SessionSummary[]> {
   const { rows } = await pool.query(
-    `SELECT id, ${NAME} AS name, created_at,
+    `SELECT id, s.name, ${NAME} AS text, created_at,
        (SELECT created_at FROM event WHERE session_id = s.id AND seq = s.last_seq) AS changed_at,
        (SELECT count(*)::int FROM task WHERE session_id = s.id) AS tasks,
        ${countTasks("r.status = 'done' AND r.combined")} AS done,
@@ -187,7 +329,7 @@ export async function listSessions(
   );
   return rows.map((r) => ({
     id: r.id,
-    name: r.name,
+    name: r.name ?? shortName(r.text),
     createdAt: r.created_at.toISOString(),
     changedAt: (r.changed_at ?? r.created_at).toISOString(),
     ...{ tasks: r.tasks, done: r.done, waiting: r.waiting, active: r.active },

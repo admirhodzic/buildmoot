@@ -47,7 +47,7 @@ export interface SessionDetails extends Pick<
 
 export interface SessionSummary {
   id: string;
-  /** Its goal, or how a chat began. Empty for a chat in which nobody has written yet. */
+  /** The name that it was given, or else the beginning of its goal or of a chat. Empty for a chat in which nobody has written yet. */
   name: string;
   createdAt: string;
   /** When something last happened in it. */

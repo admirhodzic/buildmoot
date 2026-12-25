@@ -1,5 +1,10 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { dollars, type Me, type SessionDetails } from "@buildmoot/shared";
+import {
+  dollars,
+  shortName,
+  type Me,
+  type SessionDetails,
+} from "@buildmoot/shared";
 import { api, createSender, messageOf, NotFound } from "./api.ts";
 import { Code } from "./Code.tsx";
 import { Composer } from "./Composer.tsx";
@@ -24,6 +29,7 @@ import {
   Action,
   Avatar,
   confirmed,
+  Menu,
   nameOfSession,
   PageHeader,
   plural,
@@ -91,9 +97,12 @@ interface SessionProps {
   me: Me;
   /** Tells the navigation which workspace this session belongs to. */
   onWorkspace: (id: string) => void;
+  /** Tells it that the session has another name now. */
+  onRenamed: () => void;
 }
 
-export function Session({ id, view, me, onWorkspace }: SessionProps) {
+export function Session(props: SessionProps) {
+  const { id, view, me, onWorkspace, onRenamed } = props;
   const session = useLiveSession(id);
   const { live, details, problem, isGone } = session;
   const isLoaded = live.isLoaded && details !== null && !isGone;
@@ -104,7 +113,7 @@ export function Session({ id, view, me, onWorkspace }: SessionProps) {
   if (isLoaded)
     return (
       <Loaded
-        {...{ me, view, live, details }}
+        {...{ me, view, live, details, onRenamed }}
         onNewName={session.loadDetails}
       />
     );
@@ -126,9 +135,11 @@ interface LoadedProps {
   details: SessionDetails;
   /** Called when someone new appears, whose name is not known yet. */
   onNewName: () => unknown;
+  onRenamed: () => void;
 }
 
-function Loaded({ me, view, live, details, onNewName }: LoadedProps) {
+function Loaded(props: LoadedProps) {
+  const { me, view, live, details, onNewName, onRenamed } = props;
   const { id } = details;
   const { events } = live;
   const conversation = useMemo(() => toConversation(events), [events]);
@@ -163,9 +174,13 @@ function Loaded({ me, view, live, details, onNewName }: LoadedProps) {
   const first = conversation.items.find(
     (item) => item.kind === "run" || item.kind === "message",
   );
+  const named = events.findLast((e) => e.type === "session.named");
   const name = nameOfSession(
-    details.goal.trim() ||
-      (first?.kind === "run" ? first.task : (first?.text ?? "")),
+    named?.payload.name ??
+      shortName(
+        details.goal.trim() ||
+          (first?.kind === "run" ? first.task : (first?.text ?? "")),
+      ),
   );
 
   const isKnown = (person: string | null | undefined) =>
@@ -216,9 +231,15 @@ function Loaded({ me, view, live, details, onNewName }: LoadedProps) {
   const heading = useRef<HTMLHeadingElement>(null);
   useEffect(() => {
     document.title = `${name.slice(0, 60)} · Buildmoot`;
-    heading.current?.focus({ preventScroll: true });
     return () => void (document.title = "Buildmoot");
   }, [name]);
+  const lastName = useRef(name);
+  useEffect(() => {
+    if (lastName.current !== name) onRenamed();
+    lastName.current = name;
+  }, [name, onRenamed]);
+  // Not when the name changes, because someone may be writing.
+  useEffect(() => heading.current?.focus({ preventScroll: true }), [id]);
 
   const waiting = tasks.filter((task) =>
     needsPerson(stageOf(task, context.runsOf(task.id).at(-1))),
@@ -268,6 +289,12 @@ function Loaded({ me, view, live, details, onNewName }: LoadedProps) {
               {dollars(conversation.cost)}
             </span>
             <StopAll />
+            <SessionMenu
+              canDelete={
+                details.workspace.role === "owner" ||
+                events[0]?.actor.id === me.id
+              }
+            />
           </div>
         </PageHeader>
         {isOffline && (
@@ -398,6 +425,115 @@ function StopAll() {
     >
       {isStopping ? "Stopping…" : "Stop"}
     </Action>
+  );
+}
+
+/** Everyone can rename a session. Only its starter and owners can delete it. */
+function SessionMenu({ canDelete }: { canDelete: boolean }) {
+  const [isRenaming, setRenaming] = useState(false);
+  const { conversation, details, fail, name } = useSession();
+  const remove = async () => {
+    fail("");
+    if (conversation.active.length)
+      return fail(
+        "Agents are still at work here. Stop them first, and then delete the session.",
+      );
+    const question = {
+      title: "Delete this session?",
+      text: `“${name}” disappears for everyone, with its messages, tasks, files and the work of its agents. This cannot be undone. Pull requests on GitHub stay.`,
+      action: "Delete",
+    };
+    if (!(await confirmed(question))) return;
+    try {
+      await api("DELETE", `/api/sessions/${details.id}`);
+    } catch (error) {
+      // It is gone already, maybe by an earlier try whose answer got lost.
+      if (!(error instanceof NotFound)) return fail(messageOf(error));
+    }
+    go("/");
+  };
+  return (
+    <>
+      <Menu label="More about this session">
+        <button onClick={() => setRenaming(true)}>Rename session</button>
+        {canDelete && (
+          <button className="danger" onClick={() => void remove()}>
+            Delete session
+          </button>
+        )}
+      </Menu>
+      {isRenaming && <Rename onClose={() => setRenaming(false)} />}
+    </>
+  );
+}
+
+function Rename({ onClose }: { onClose: () => void }) {
+  const { details, name } = useSession();
+  const dialog = useRef<HTMLDialogElement>(null);
+  const field = useRef<HTMLInputElement>(null);
+  const post = useRef(createSender()).current;
+  const [text, setText] = useState(name);
+  const [problem, setProblem] = useState("");
+  const [isSaving, setSaving] = useState(false);
+  useEffect(() => {
+    dialog.current?.showModal();
+    field.current?.select();
+  }, []);
+  const close = () => {
+    dialog.current?.close(); // gives the focus back
+    onClose();
+  };
+  const save = async () => {
+    setProblem("");
+    setSaving(true);
+    try {
+      await post("PUT", `/api/sessions/${details.id}/name`, {
+        name: text.trim(),
+      });
+      close();
+    } catch (error) {
+      setProblem(messageOf(error));
+      setSaving(false);
+    }
+  };
+  return (
+    <dialog
+      ref={dialog}
+      aria-labelledby="rename-title"
+      onCancel={(e) => {
+        e.preventDefault();
+        close();
+      }}
+    >
+      <form
+        className="stack"
+        onSubmit={(e) => {
+          e.preventDefault();
+          if (text.trim() && !isSaving) void save();
+        }}
+      >
+        <h2 id="rename-title">Rename session</h2>
+        <label>
+          Name
+          <input
+            ref={field}
+            value={text}
+            maxLength={100}
+            autoComplete="off"
+            onChange={(e) => setText(e.target.value)}
+          />
+        </label>
+        {problem && <p role="alert">{problem}</p>}
+        <div className="buttons end">
+          <button type="button" className="button plain" onClick={close}>
+            Cancel
+          </button>
+          <button className="button" disabled={!text.trim() || isSaving}>
+            Rename
+          </button>
+        </div>
+      </form>
+    </dialog>
   );
 }
 

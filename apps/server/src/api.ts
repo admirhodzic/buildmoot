@@ -27,6 +27,7 @@ import type { Config } from "./config.ts";
 import { findAccount } from "./github.ts";
 import { checkKey } from "./keys.ts";
 import { createLive } from "./live.ts";
+import { createNaming } from "./naming.ts";
 
 declare module "fastify" {
   interface FastifyRequest {
@@ -112,7 +113,16 @@ export function addApi(
   report: typeof reportError,
 ): void {
   const live = createLive(pool, report, liveEveryMs);
-  app.addHook("preClose", () => live.close());
+  const naming = createNaming(pool, { vault, urlOf }, report);
+  app.addHook("preClose", async () => {
+    await Promise.all([live.close(), naming.close()]);
+  });
+  /** Passes on what a command returned. What was said may tell what the session is about. */
+  const said = async <T>(sessionId: string, command: Promise<T>) => {
+    const result = await command;
+    naming.consider(sessionId);
+    return result;
+  };
   app.register(async (api) => {
     api.decorateRequest("me", null);
     api.addHook("onRequest", async (request, reply) => {
@@ -159,12 +169,11 @@ export function addApi(
       },
       (request) => {
         const { sessionId, key, goal, withoutRepository } = request.body;
-        return db.createSession(
-          pool,
-          { sessionId, key, actor: actor(request) },
-          request.params.id,
-          goal,
-          withoutRepository,
+        const command = { sessionId, key, actor: actor(request) };
+        const { id } = request.params;
+        return said(
+          sessionId,
+          db.createSession(pool, command, id, goal, withoutRepository),
         );
       },
     );
@@ -173,6 +182,29 @@ export function addApi(
       "/api/sessions/:id",
       { schema: { params } },
       (request) => db.readSession(pool, request.me!.id, request.params.id),
+    );
+
+    api.put<{ Params: { id: string }; Body: { key: string; name: string } }>(
+      "/api/sessions/:id/name",
+      {
+        schema: {
+          params,
+          body: body({ key, name: { ...title, maxLength: 100 } }),
+        },
+      },
+      (request) => {
+        const { key, name } = request.body;
+        return db.renameSession(pool, commandOf(request, key), name);
+      },
+    );
+
+    api.delete<{ Params: { id: string } }>(
+      "/api/sessions/:id",
+      { schema: { params } },
+      async (request, reply) => {
+        await db.deleteSession(pool, request.me!.id, request.params.id);
+        return reply.code(204).send();
+      },
     );
 
     const sendPatch = (reply: FastifyReply, name: string, patch: Buffer) =>
@@ -269,11 +301,10 @@ export function addApi(
       },
       (request) => {
         const { key, text, files } = request.body;
-        return db.postMessage(
-          pool,
-          { sessionId: request.params.id, key, actor: actor(request) },
-          text,
-          files,
+        const command = commandOf(request, key);
+        return said(
+          command.sessionId,
+          db.postMessage(pool, command, text, files),
         );
       },
     );
@@ -534,7 +565,10 @@ export function addApi(
           key,
           actor: actor(request),
         };
-        return db.startRun(pool, command, projectId, task, agentId, files);
+        return said(
+          command.sessionId,
+          db.startRun(pool, command, projectId, task, agentId, files),
+        );
       },
     );
 

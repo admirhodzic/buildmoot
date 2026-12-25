@@ -9,6 +9,8 @@ export interface Actor {
 /** Every kind of event and what it carries. Add new kinds here. */
 export interface EventPayloads {
   "session.created": { goal: string; withoutRepository?: boolean };
+  /** A person chose this name, or Buildmoot made it from the first messages. */
+  "session.named": { name: string };
   /** With a `runId` it is for the agent that does this run. Without one it is only for people. */
   "message.posted": {
     text: string;
