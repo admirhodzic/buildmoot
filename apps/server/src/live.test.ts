@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import { once } from "node:events";
-import type { AddressInfo } from "node:net";
+import { connect, type AddressInfo, type Socket } from "node:net";
 import { setTimeout as sleep } from "node:timers/promises";
 import { test, type TestContext } from "node:test";
 import * as db from "@buildmoot/db";
@@ -189,6 +189,45 @@ test("people on different backends see each other, and a crash does not leave an
   await second.app.close();
   await until(() => anas.names() === "user1", "Ben is still there");
   assert.equal(more.state().isConnected, false);
+});
+
+test("a backend can stop while a browser is connecting", async (t) => {
+  const { pool, ana, sessionId, follow, until, startBackend } = await setup(t);
+  const { app, url } = await startBackend();
+  const sockets: Socket[] = [];
+  app.server.on("connection", (socket) => sockets.push(socket));
+  const anas = follow(ana.token, url);
+  await until(() => anas.names() === "user1", "not present");
+  // Stopping takes Ana off, so it waits for as long as this keeps the table.
+  const client = await pool.connect();
+  await client.query("BEGIN; LOCK TABLE presence");
+  let isStopped = false;
+  const stopping = app.close().then(() => (isStopped = true));
+  await until(() => !anas.state().isConnected, "still connected");
+  // Unlike a browser, this never closes the connection by itself.
+  const late = connect({ port: Number(new URL(url).port), host: "127.0.0.1" });
+  try {
+    late.write(
+      [
+        `GET /api/sessions/${sessionId}/live?after=0 HTTP/1.1`,
+        ...["Host: x", `Origin: ${ORIGIN}`, `Cookie: buildmoot=${ana.token}`],
+        ...["Connection: Upgrade", "Upgrade: websocket"],
+        ...[
+          "Sec-WebSocket-Version: 13",
+          `Sec-WebSocket-Key: ${"A".repeat(22)}==`,
+        ],
+        "\r\n",
+      ].join("\r\n"),
+    );
+    await once(late, "data", { signal: AbortSignal.timeout(5000) });
+    await client.query("COMMIT");
+    await until(() => isStopped, "the backend does not stop");
+  } finally {
+    client.release(true);
+    late.destroy();
+    for (const socket of sockets) socket.destroy(); // so that a failure does not hang
+    await stopping;
+  }
 });
 
 test("nothing is missed when the backend loses its database connection", async (t) => {

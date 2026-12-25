@@ -42,7 +42,12 @@ export function createApp(
   config: Config,
   report = reportError,
 ): FastifyInstance {
-  const app = Fastify({ bodyLimit: 128 * 1024 });
+  const app = Fastify({
+    bodyLimit: 128 * 1024,
+    // Fastify would answer a live connection that comes while it stops, but never close it, and so
+    // wait for it forever. This way it is closed like the others.
+    return503OnClosing: false,
+  });
   app.register(fastifyCookie);
   // Browsers only listen, so nothing long is accepted from them.
   app.register(fastifyWebsocket, { options: { maxPayload: 1024 } });
