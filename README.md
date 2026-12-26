@@ -1,23 +1,65 @@
 # Buildmoot
 
-Buildmoot is a web app where a software team and its AI coding agents work in the same live session. Several people and several agents share one conversation, one plan and one set of changes, from the first idea to a pull request on GitHub.
+**Build software together with your team and its AI coding agents, in one live session.**
+
+Buildmoot is a web app where several people and several agents, such as Claude and Codex, share one conversation, one plan and one set of changes, from the first idea to a pull request on GitHub.
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/images/session-dark.png">
+  <img alt="A session in Buildmoot. On the left, people and agents talk while Claude works. On the right, a plan with four tasks: one merged, one that needs review, one in progress and one scheduled." src="docs/images/session-light.png">
+</picture>
+
+- **Everyone sees the same thing.** Messages, agent work, changes and costs are live for the whole team. There are no private agent chats.
+- **Several agents work at once**, each on its own task in its own sandbox.
+- **Agents check each other, and people decide.** Nothing is merged before a person approves it.
+- **Your keys, your code.** Buildmoot is open source, and agents use your own Anthropic and OpenAI keys.
 
 > **Early stage.** Buildmoot runs on a developer's own computer and is not ready for real use. There is no released version or hosted service yet, and no outside team has tried it.
 
-[What works today](#what-works-today) · [What is planned](#what-is-planned) · [Try it](#try-it) · [Guide](docs/guide.md) · [Contributing](#contributing)
+[How it works](#how-a-feature-gets-built) · [What works today](#what-works-today) · [What is planned](#what-is-planned) · [Try it](#try-it) · [Guide](docs/guide.md) · [Contributing](#contributing)
 
 ## How a feature gets built
 
-1. Someone describes the goal in a session. An agent drafts a list of tasks, or people write it themselves.
-2. People edit the list, and one of them approves it.
-3. Claude and Codex work on the tasks, up to three at a time, each in its own sandbox. Everyone can watch, steer and stop them.
-4. Another agent reviews each result. Then a person approves it or sends it back.
-5. Approved tasks are merged one at a time, and the project's checks run on the combined code.
-6. The whole feature becomes one pull request, which a person merges on GitHub.
+### 1. Say what you want
 
-Small requests can skip the plan: mention `@Claude` or `@Codex` and say what you need.
+Describe a feature, a document or a single task. Then choose what happens first: an agent starts right away, you plan the tasks, or you just chat.
 
-A session does not need a repository. Without one, agents write documents and other files that people read, edit and download in Buildmoot.
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/images/new-session-dark.png">
+  <img alt="The New session page: a box with a description, a repository, the choice “Give to Claude” and a Start button, above the list of the team’s sessions." src="docs/images/new-session-light.png">
+</picture>
+
+### 2. Agree on a plan
+
+An agent drafts a list of tasks, or people write it themselves. People edit the list, and one of them approves it. Small requests can skip the plan: mention `@Claude` or `@Codex` and say what you need.
+
+### 3. Let agents work, and steer them
+
+Claude and Codex work on the tasks, up to three at a time. Everyone can watch, send them messages and stop them.
+
+### 4. Review the result
+
+Another agent looks for problems first. Then a person approves the work or sends it back.
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/images/review-dark.png">
+  <img alt="A task that needs review. Codex finished it, and Claude found a problem in line 7 of a file. Below are the buttons to approve and merge or to send it back, and the changed code." src="docs/images/review-light.png">
+</picture>
+
+### 5. Merge it as one pull request
+
+Approved tasks are merged one at a time, and the project's checks run on the combined code. The whole feature becomes one pull request, which a person merges on GitHub.
+
+## Not only code
+
+A session does not need a repository. Without one, agents write documents and other files that people read, edit, comment on and download in Buildmoot.
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/images/document-dark.png">
+  <img alt="A session without a repository. Claude wrote a launch plan, which is open beside the conversation, and two people commented on it." src="docs/images/document-light.png">
+</picture>
+
+<sub>The screenshots show demo data.</sub>
 
 ## What works today
 
