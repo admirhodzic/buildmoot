@@ -312,6 +312,7 @@ test("an owner can connect only repositories that GitHub lets them write to", as
   const command = {
     ...{ setupCommand: "npm install", checkCommand: "npm test" },
     autoReview: false,
+    instructions: "",
   };
   assert.equal((await ben.send("PUT", path, command)).statusCode, 404);
   assert.equal((await ben.send("DELETE", path)).statusCode, 404);
@@ -440,6 +441,84 @@ test("an owner stores a key for each provider, and neither provider sees the oth
   assert.deepEqual(await hints(), [["openai", "fine"]]);
 });
 
+test("an owner sets up agents and their models through the API, and others only see them", async (t) => {
+  const { pool, browser, account, asked } = await setup(t);
+  for (const login of ["ana", "ben"])
+    await invite(pool, "Team", account(login));
+  await invite(pool, "Eve's", account("eve"));
+  const [ana, ben, eve] = [browser(), browser(), browser()];
+  await ana.signIn("ana");
+  await ben.signIn("ben");
+  await eve.signIn("eve");
+  const { id } = (await ana.send("GET", "/api/me")).json().workspaces[0];
+  const agents = `/api/workspaces/${id}/agents`;
+  const models = `/api/workspaces/${id}/models`;
+  const settings = {
+    ...{ name: "Careful", provider: "anthropic", model: "claude-opus-5-6" },
+    ...{ instructions: "Test first.", limit: 1000 },
+    ...{ isReadOnly: false, isPaused: false },
+  };
+  const made = await ana.send("POST", agents, settings);
+  assert.equal(made.statusCode, 200);
+  const agent = `/api/agents/${made.json().id}`;
+  const model = {
+    ...{ name: "Mine", url: "https://10.0.0.5/v1", model: "m", host: null },
+    ...{ prices: { input: 1, cached: 0, output: 2 }, context: 128_000 },
+    key: "secret-key",
+  };
+  for (const [who, status] of [
+    [ben, 404],
+    [eve, 404],
+    [browser(), 401],
+  ] as const)
+    for (const [method, path, body] of [
+      ["POST", agents, settings],
+      ["PUT", agent, settings],
+      ["DELETE", agent, undefined],
+      ["POST", models, model],
+      ["PUT", `/api/models/${randomUUID()}`, model],
+      ["DELETE", `/api/models/${randomUUID()}`, undefined],
+    ] as const)
+      assert.equal((await who.send(method, path, body)).statusCode, status);
+  assert.equal((await ben.send("GET", agents)).json().length, 3);
+  assert.deepEqual((await eve.send("GET", agents)).json(), []);
+
+  for (const wrong of [
+    ...[{ name: "Two words" }, { name: "" }, { limit: 999 }, { limit: 1500 }],
+    ...[{ instructions: "x".repeat(20_001) }],
+  ])
+    assert.equal(
+      (await ana.send("PUT", agent, { ...settings, ...wrong })).statusCode,
+      400,
+    );
+  const taken = await ana.send("PUT", agent, { ...settings, name: "codex" });
+  assert.deepEqual(
+    [taken.statusCode, taken.json().error],
+    [409, "Another agent is called codex already."],
+  );
+  const news = { ...settings, limit: null, isPaused: true };
+  assert.equal((await ana.send("PUT", agent, news)).statusCode, 204);
+  const { id: _, ...saved } = (await ben.send("GET", agents)).json().at(-1);
+  assert.deepEqual(saved, news);
+  assert.equal((await ana.send("DELETE", agent)).statusCode, 204);
+  assert.equal((await ana.send("DELETE", agent)).statusCode, 404);
+
+  // No address in a private network is tried, however it is written.
+  for (const [url, problem] of [
+    ["https://10.0.0.5/v1", /cannot be used/],
+    ["https://2130706433/v1", /cannot be used/],
+    ["https://localhost:3100/v1", /cannot be used|own address/],
+    ["http://example.com/v1", /cannot be used/],
+    ["https://a:b@example.com/v1", /not an address/],
+  ] as const) {
+    const r = await ana.send("POST", models, { ...model, url });
+    assert.equal(r.statusCode, 409);
+    assert.match(r.json().error, problem);
+  }
+  assert.deepEqual((await ana.send("GET", models)).json(), []);
+  assert.deepEqual(asked, []);
+});
+
 test("a server without a secret says so, and a run without a key does not start", async (t) => {
   const { pool, browser, account, asked } = await setup(t, undefined, {
     vault: null,
@@ -536,7 +615,10 @@ test("a run's changes can be downloaded, but only inside the workspace", async (
   assert.match(mine.headers["content-disposition"] as string, /^attachment/);
   const details = (await ana.send("GET", session)).json();
   assert.equal(details.projectId, project.id);
-  assert.deepEqual(details.agents, [claude, codex]);
+  assert.deepEqual(
+    details.agents.map((a: { id: string }) => a.id),
+    [claude.id, codex.id],
+  );
   assert.deepEqual(Object.values(details.people), ["ana"]);
 
   // Only someone in the workspace can approve it, and the link in it is this server's own.

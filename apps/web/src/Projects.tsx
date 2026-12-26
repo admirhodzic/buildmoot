@@ -1,10 +1,11 @@
 import { useCallback, useEffect, useState } from "react";
-import type {
-  Checkout,
-  Project,
-  ProjectSettings,
-  RepositoryChoices,
-  Workspace,
+import {
+  MAX_INSTRUCTIONS,
+  type Checkout,
+  type Project,
+  type ProjectSettings,
+  type RepositoryChoices,
+  type Workspace,
 } from "@buildmoot/shared";
 import { api, messageOf } from "./api.ts";
 import { Action, confirmed, Pill } from "./ui.tsx";
@@ -88,8 +89,8 @@ interface CardProps {
 
 function ProjectCard({ project, isOwner, act }: CardProps) {
   const { checkout } = project;
-  const { setupCommand, checkCommand, autoReview } = project;
-  const saved = { setupCommand, checkCommand, autoReview };
+  const { setupCommand, checkCommand, autoReview, instructions } = project;
+  const saved = { setupCommand, checkCommand, autoReview, instructions };
   const [draft, setDraft] = useState<ProjectSettings>(saved);
   const set = (news: Partial<ProjectSettings>) =>
     setDraft({ ...draft, ...news });
@@ -150,6 +151,21 @@ function ProjectCard({ project, isOwner, act }: CardProps) {
           />
           <span className="help">
             Has to succeed before approved work is merged into a session.
+          </span>
+        </label>
+        <label>
+          Instructions for all agents
+          <textarea
+            value={draft.instructions}
+            onChange={(e) => set({ instructions: e.target.value })}
+            rows={3}
+            placeholder="Add a line to CHANGELOG.md for every change that users notice."
+            readOnly={!isOwner}
+            maxLength={MAX_INSTRUCTIONS}
+          />
+          <span className="help">
+            Every agent that works on this repository gets them, on top of its
+            own and of what AGENTS.md says.
           </span>
         </label>
         <label className="choice">

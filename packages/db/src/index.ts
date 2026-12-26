@@ -6,6 +6,7 @@ export * from "./events.ts";
 export * from "./files.ts";
 export * from "./live.ts";
 export * from "./merges.ts";
+export * from "./models.ts";
 export * from "./people.ts";
 export * from "./projects.ts";
 export * from "./publications.ts";

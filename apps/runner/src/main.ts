@@ -20,7 +20,7 @@ import {
   releaseMerge,
   requeueAbandonedMerges,
 } from "@buildmoot/db";
-import { providerUrl, reportError } from "@buildmoot/shared";
+import { networkOf, providerUrl, reportError } from "@buildmoot/shared";
 import { agentKinds } from "./agents.ts";
 import { runCheckout } from "./checkout.ts";
 import {
@@ -61,6 +61,8 @@ const allow = (
   env.SANDBOX_ALLOW || "registry.npmjs.org,pypi.org,files.pythonhosted.org"
 ).split(",");
 
+const network = networkOf(env);
+
 /** Repeats `work` until the runner stops. The database may go away for a while, so errors do not end it. */
 async function repeat(seconds: number, work: () => Promise<void>) {
   while (!stop.signal.aborted) {
@@ -100,7 +102,7 @@ const runs = Array.from({ length: RUNS_AT_ONCE }, () =>
       runnerId: id,
       vault,
       urlOf: (provider) => providerUrl(provider, env),
-      kinds,
+      ...{ network, kinds },
       minutes: 30,
     });
   }),

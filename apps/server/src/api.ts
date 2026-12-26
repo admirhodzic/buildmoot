@@ -4,6 +4,15 @@ import type { Pool } from "@buildmoot/db";
 import {
   MAX_RUN_LIMIT,
   MIN_RUN_LIMIT,
+  AGENT_NAME,
+  LIMIT_STEP,
+  MAX_CONTEXT,
+  MAX_INSTRUCTIONS,
+  MAX_PRICE,
+  MIN_CONTEXT,
+  tidyAddress,
+  type AgentSettings,
+  type ModelSettings,
   aKeyOf,
   lookOf,
   MAX_FILE,
@@ -25,7 +34,7 @@ import {
 } from "@buildmoot/shared";
 import type { Config } from "./config.ts";
 import { findAccount } from "./github.ts";
-import { checkKey } from "./keys.ts";
+import { checkKey, checkModel } from "./keys.ts";
 import { createLive } from "./live.ts";
 import { createNaming } from "./naming.ts";
 
@@ -90,6 +99,30 @@ const loose = (properties: object, ...optional: string[]) => ({
   ...body(properties),
   required: Object.keys(properties).filter((name) => !optional.includes(name)),
 });
+const runLimit = {
+  ...{ type: "integer", minimum: MIN_RUN_LIMIT, maximum: MAX_RUN_LIMIT },
+  multipleOf: LIMIT_STEP,
+};
+const agentSettings = body({
+  name: { type: "string", pattern: AGENT_NAME },
+  provider: { type: "string", maxLength: 100 },
+  model: maybe({ type: "string", maxLength: 200 }),
+  instructions: { type: "string", maxLength: MAX_INSTRUCTIONS },
+  limit: maybe(runLimit),
+  isReadOnly: { type: "boolean" },
+  isPaused: { type: "boolean" },
+});
+const price = { type: "integer", minimum: 0, maximum: MAX_PRICE };
+const apiKey = { type: "string", pattern: "^[!-~]{1,300}$" };
+const modelSettings = {
+  name: { ...title, maxLength: 60 },
+  url: { type: "string", maxLength: 500 },
+  model: { type: "string", pattern: "^[\\w.:/@+-]{1,200}$" },
+  host: maybe({ type: "string", pattern: "^[\\w./-]{1,100}$" }),
+  prices: body({ input: price, cached: price, output: price }),
+  context: { type: "integer", minimum: MIN_CONTEXT, maximum: MAX_CONTEXT },
+};
+type ModelBody = ModelSettings & { key: string | null };
 const actor = (request: FastifyRequest): Actor => ({
   type: "person",
   id: request.me!.id,
@@ -108,7 +141,7 @@ const commandOf = (
 export function addApi(
   app: FastifyInstance,
   pool: Pool,
-  { publicUrl, github, vault, urlOf, liveEveryMs }: Config,
+  { publicUrl, github, vault, urlOf, network, liveEveryMs }: Config,
   whoIs: (request: FastifyRequest) => Promise<Me | null>,
   report: typeof reportError,
 ): void {
@@ -418,6 +451,7 @@ export function addApi(
             setupCommand: { type: "string", maxLength: 2000 },
             checkCommand: { type: "string", maxLength: 2000 },
             autoReview: { type: "boolean" },
+            instructions: { type: "string", maxLength: MAX_INSTRUCTIONS },
           }),
         },
       },
@@ -452,6 +486,102 @@ export function addApi(
       (request) => db.listAgents(pool, request.me!.id, request.params.id),
     );
 
+    api.post<{ Params: { id: string }; Body: AgentSettings }>(
+      "/api/workspaces/:id/agents",
+      { schema: { params, body: agentSettings } },
+      async (request) => {
+        const { me, params, body } = request;
+        return { id: await db.createAgent(pool, me!.id, params.id, body) };
+      },
+    );
+
+    api.put<{ Params: { id: string }; Body: AgentSettings }>(
+      "/api/agents/:id",
+      { schema: { params, body: agentSettings } },
+      async (request, reply) => {
+        const { me, params, body } = request;
+        await db.changeAgent(pool, me!.id, params.id, body);
+        return reply.code(204).send();
+      },
+    );
+
+    api.delete<{ Params: { id: string } }>(
+      "/api/agents/:id",
+      { schema: { params } },
+      async (request, reply) => {
+        await db.removeAgent(pool, request.me!.id, request.params.id);
+        return reply.code(204).send();
+      },
+    );
+
+    api.get<{ Params: { id: string } }>(
+      "/api/workspaces/:id/models",
+      { schema: { params } },
+      (request) => db.listModels(pool, request.me!.id, request.params.id),
+    );
+
+    /** Settings that can be saved. Throws SettingsProblem for others. */
+    const tidyModel = ({ key: _, ...settings }: ModelBody): ModelSettings => {
+      const url = tidyAddress(settings.url);
+      if (!url)
+        throw new db.SettingsProblem(
+          "This is not an address of an API. It looks like https://example.com/v1.",
+        );
+      if (new URL(url).hostname === new URL(publicUrl).hostname)
+        throw new db.SettingsProblem("This is Buildmoot’s own address.");
+      return { ...settings, url, host: settings.host || null };
+    };
+    const tryModel = async (settings: ModelSettings, key: string) => {
+      const problem = await checkModel(settings, key, network);
+      if (problem) throw new db.SettingsProblem(problem);
+    };
+    const storedKeysOnly = () =>
+      new db.SettingsProblem("This server is not set up to store keys yet");
+
+    api.post<{ Params: { id: string }; Body: ModelBody & { key: string } }>(
+      "/api/workspaces/:id/models",
+      { schema: { params, body: body({ ...modelSettings, key: apiKey }) } },
+      async (request) => {
+        const { me, params, body } = request;
+        await db.requireOwner(pool, me!.id, params.id); // before anything is sent anywhere
+        if (!vault) throw storedKeysOnly();
+        const settings = tidyModel(body);
+        await tryModel(settings, body.key);
+        const { key } = body;
+        const about = [me!.id, params.id, settings, key] as const;
+        return { id: await db.createModel(pool, vault, ...about) };
+      },
+    );
+
+    api.put<{ Params: { id: string }; Body: ModelBody }>(
+      "/api/models/:id",
+      {
+        schema: {
+          params,
+          body: body({ ...modelSettings, key: maybe(apiKey) }),
+        },
+      },
+      async (request, reply) => {
+        const { me, params, body } = request;
+        await db.findModel(pool, me!.id, params.id); // before anything is sent anywhere
+        if (!vault) throw storedKeysOnly();
+        const settings = tidyModel(body);
+        if (body.key) await tryModel(settings, body.key);
+        const about = [me!.id, params.id, settings, body.key] as const;
+        await db.changeModel(pool, vault, ...about);
+        return reply.code(204).send();
+      },
+    );
+
+    api.delete<{ Params: { id: string } }>(
+      "/api/models/:id",
+      { schema: { params } },
+      async (request, reply) => {
+        await db.removeModel(pool, request.me!.id, request.params.id);
+        return reply.code(204).send();
+      },
+    );
+
     api.get<{ Params: { id: string } }>(
       "/api/workspaces/:id/spending",
       { schema: { params } },
@@ -467,12 +597,7 @@ export function addApi(
         schema: {
           params,
           body: body({
-            limit: {
-              type: "integer",
-              minimum: MIN_RUN_LIMIT,
-              maximum: MAX_RUN_LIMIT,
-              multipleOf: 10_000, // whole cents
-            },
+            limit: runLimit,
           }),
         },
       },

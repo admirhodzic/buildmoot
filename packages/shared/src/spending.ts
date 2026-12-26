@@ -7,7 +7,14 @@ export interface Spending {
   canStoreKeys: boolean;
 }
 
-export const MIN_RUN_LIMIT = 10_000;
+export const MIN_RUN_LIMIT = 1000;
 export const MAX_RUN_LIMIT = 1_000_000_000;
+/** Limits are whole tenths of a cent. */
+export const LIMIT_STEP = 1000;
 
-export const dollars = (micros: number) => `$${(micros / 1e6).toFixed(2)}`;
+/** Small amounts get up to four decimals, because some models do a whole task for less than a cent. */
+export function dollars(micros: number): string {
+  const digits = micros > 0 && micros < 100_000 ? 4 : 2;
+  const amount = Math.max(micros / 1e6, digits === 4 ? 0.0001 : 0);
+  return `$${amount.toFixed(digits).replace(/(\.\d\d\d*?)0+$/, "$1")}`;
+}

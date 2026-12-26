@@ -26,11 +26,13 @@ export interface Project {
   checkCommand: string;
   /** Whether another agent looks at finished work before people do. */
   autoReview: boolean;
+  /** What every agent that works on it should know. */
+  instructions: string;
   /** The newest attempt to open the project in a sandbox. */
   checkout: Checkout | null;
 }
 
 export type ProjectSettings = Pick<
   Project,
-  "setupCommand" | "checkCommand" | "autoReview"
+  "setupCommand" | "checkCommand" | "autoReview" | "instructions"
 >;

@@ -5,6 +5,7 @@ How each part of Buildmoot works today, and where its limits are. The [readme](.
 - [Invitations](#invitations)
 - [Repositories](#repositories)
 - [Agents](#agents)
+- [Open-weight models](#open-weight-models)
 - [Sessions](#sessions)
 - [Files and documents](#files-and-documents)
 - [Pull requests](#pull-requests)
@@ -14,7 +15,7 @@ How each part of Buildmoot works today, and where its limits are. The [readme](.
 - [Steering](#steering)
 - [Spending limit](#spending-limit)
 - [Live updates](#live-updates)
-- [Adding an agent](#adding-an-agent)
+- [Adding a kind of agent](#adding-a-kind-of-agent)
 
 ## Invitations
 
@@ -38,21 +39,31 @@ A workspace owner connects repositories under **Settings**. **Choose what Buildm
 - The runner downloads the code with a credential that can only read that one repository, and revokes it before the setup command runs. The credential never enters the sandbox.
 - A sandbox has Node.js, Python and PHP, and reaches only the sites in `SANDBOX_ALLOW`.
 - The setup command prepares every new sandbox. The check command, such as `npm test`, has to succeed before approved work is merged into a session.
+- **Instructions for all agents** go to every agent that works on the repository, such as "Write a test for each change".
 - Setup stops after 15 minutes.
 - Git LFS files, submodules and private packages are not downloaded.
 
 ## Agents
 
-Every workspace starts with two agents, Claude and Codex. Mention `@Claude` or `@Codex` to choose who does a task. Several can work in a session at the same time, each on its own task. There is no page yet to add or change agents.
+Every workspace starts with two agents, Claude and Codex. Mention `@Claude` or `@Codex` to choose who does a task. Several can work in a session at the same time, each on its own task.
 
-Each workspace uses its own keys, one for each provider. Claude needs an [Anthropic API key](https://platform.claude.com/settings/keys). Codex needs an [OpenAI API key](https://platform.openai.com/api-keys). One of the two is enough to start. An owner adds keys under **Settings**, and then anyone in the workspace can describe a feature, a document or a single task under **New session**. Next to **Start**, choose what happens first: an agent gets the work, you plan the tasks, or you just chat. **Just chat** opens a session for people to talk in, without a repository or an agent; mention an agent there when you want one. Each session has its own page and address.
+An owner adds, changes, pauses and removes agents under **Settings → Agents**. Each has a name to mention, a model, instructions and, if you want, a limit of its own.
+
+- **Several agents can be of the same kind**, such as a careful and a cheap Claude.
+- **A change applies to work that people ask for later.** Runs that have started or wait keep the settings they were asked for with.
+- **An agent that only reads** answers, plans and reviews. Nothing that it changes is saved, and it is the first choice for reviews.
+- **A paused agent** takes no new work and finishes what it has started. Its waiting work goes on once the agent does.
+- **An agent with waiting or running work cannot be removed.** What it did before stays in the sessions.
+- Everyone in the workspace can read an agent's instructions, so do not put secrets there.
+
+Each workspace uses its own keys, one for each provider. Claude needs an [Anthropic API key](https://platform.claude.com/settings/keys). Codex needs an [OpenAI API key](https://platform.openai.com/api-keys). Other models have [their own keys](#open-weight-models). One key is enough to start. An owner adds keys under **Settings → Models and spending**, and then anyone in the workspace can describe a feature, a document or a single task under **New session**. Next to **Start**, choose what happens first: an agent gets the work, you plan the tasks, or you just chat. **Just chat** opens a session for people to talk in, without a repository or an agent; mention an agent there when you want one. Each session has its own page and address.
 
 The server first needs a secret to encrypt these keys with. `npm run create-encryption-key` adds one to `.env` as `KEY_ENCRYPTION_KEY`; restart `npm run dev` afterwards. Keep a copy of it apart from database backups. Without it the stored keys cannot be opened, and owners have to add them again.
 
 Run `npm run sandbox:build` again whenever something in `sandbox/` changes.
 
 - When an agent stops, Buildmoot ends the commands that Codex left running, before it saves the work.
-- Agents follow the repository's own instructions, in `CLAUDE.md` for Claude and `AGENTS.md` for Codex. Codex's settings in the repository, in `.codex`, are ignored, because they could replace Buildmoot's rules and the workspace's model.
+- Agents follow the repository's own instructions, in `CLAUDE.md` for Claude and `AGENTS.md` for Codex and OpenCode. Settings for Codex and OpenCode in the repository are ignored, because they could replace Buildmoot's rules and the workspace's model.
 - An agent can do anything inside its sandbox without asking. It cannot push code.
 - The key stays outside the sandbox. A proxy adds it to model requests, and refuses requests that would make the provider open web addresses, run code or call other servers.
 - A new key is checked with its provider before it is saved, which is free. A key that looks like another provider's is refused without sending it anywhere.
@@ -60,6 +71,18 @@ Run `npm run sandbox:build` again whenever something in `sandbox/` changes.
 - Stored keys are encrypted, and nobody can read them back, not even owners.
 - A run stops after 30 minutes. If its runner stops, the run fails within about a minute and people can retry it.
 - A retry starts again from the beginning with the same agent, which then also gets every message that people had sent it during the failed or stopped run.
+
+## Open-weight models
+
+An owner can connect a model of any other company, or one on your own servers, under **Settings → Models and spending**. Then choose it for an agent. Agents work with these models through [OpenCode](https://opencode.ai).
+
+- **The model needs an API like OpenAI's Chat Completions**, with tools and streaming. Enter its address, its key, the name that the API uses, its prices and how much it can read at once.
+- **Buildmoot counts costs with the prices you enter.** If they are wrong, the spending limit is wrong too.
+- **Saving sends the model one word**, to check the address and the key.
+- **"Tested"** means that the model did the same tests as Claude and Codex, at that address. Others can work well, but can also ignore messages or misunderstand their task.
+- **On OpenRouter, name one provider**, such as `parasail/fp8`. OpenRouter then sends requests only there, so the price is known.
+- **Only public addresses with https work.** Buildmoot checks where a name leads on every connection, and does not follow redirects. Whoever runs the server can allow single addresses in its own network with `PRIVATE_MODEL_HOSTS`, and refuse more with `BLOCKED_NETWORKS`; `.env.example` explains both.
+- **A new address, model or provider needs the key again**, so nobody can send a key that someone else entered to another place.
 
 ## Sessions
 
@@ -73,7 +96,7 @@ A session shows the conversation on one side, and its tasks and code on the othe
 - Not saved with the code: files that Git ignores, and new files that the setup command made.
 - Changes over 5 MB cannot be saved, and the run then fails.
 - A session stays on the commit it started from. To work on newer code, start a new session.
-- **A session gets a short name** from its goal or its first message. A small model writes it: Claude Haiku 5.5, or GPT-6 Luna if there is no Anthropic key or it does not work. For that, the server sends the beginning of the text, at most 4,000 characters, to that provider with the workspace's key. This happens in chats without an agent too. It costs about a hundredth of a cent, which the session's costs do not include. If the first message is only a greeting, the next ones are tried, up to the fifth. Without a key, or if both providers refuse, the name is the beginning of the text.
+- **A session gets a short name** from its goal or its first message. A small model writes it: Claude Haiku 5.5, or GPT-6 Luna if there is no Anthropic key or it does not work. For that, the server sends the beginning of the text, at most 4,000 characters, to that provider with the workspace's key. This happens in chats without an agent too. It costs about a hundredth of a cent, which the session's costs do not include. Open-weight models are not used for this. If the first message is only a greeting, the next ones are tried, up to the fifth. Without a key, or if both providers refuse, the name is the beginning of the text.
 - **Rename session**, in the menu at the top of a session, is for everyone in the workspace. The conversation shows who renamed it. The session then keeps that name until someone changes it again.
 - **Delete session**, in the menu at the top of a session, is for the person who started it and for owners. It removes the session for everyone, with its messages, tasks, files and the agents' work, and cannot be undone. Agents have to be stopped first. Pull requests and branches on GitHub stay, and older database backups still have the session.
 
@@ -133,7 +156,7 @@ At most three agents work at once in a workspace, and one on each task. Others w
 
 A finished task waits for a person. Its page shows what the agent changed and what a reviewer found. People approve the work or send it back with a comment.
 
-- **Another agent reviews first.** It looks at the finished work and lists problems with file and line. It is an agent of the other provider if the workspace has both keys, and otherwise a new run of the same agent. The code is read-only for a reviewer, and it cannot approve anything. Work without findings still needs a person.
+- **Another agent reviews first.** It looks at the finished work and lists problems with file and line. An agent that only reads comes first, then one of another provider. If there is neither, the same agent reviews in a new run. The code is read-only for a reviewer, and it cannot approve anything. Work without findings still needs a person.
 - **You decide about each finding.** Send the ones you choose to the task's agent, or dismiss them.
 - **A review is a run of its own and costs money.** Owners can turn automatic reviews off for a repository. **Review again** asks for one at any time.
 - **Approved work is merged one at a time.** The runner opens a new sandbox, adds the work to the session's newest code and runs the setup and check commands. Only if they succeed does the work become part of the session's code. Without a check command, work is merged unchecked, and the **Code** view says so.
@@ -159,11 +182,11 @@ The rules that agents get are in `apps/runner/src/prompt.ts`.
 
 ## Spending limit
 
-An owner sets what each run may cost, which is $5.00 at first. The proxy counts the cost of every model request and refuses new ones once the limit is reached. The run then stops and says why. A changed limit applies to runs that start later.
+An owner sets what each run may cost, which is $5.00 at first. An agent can have a limit of its own, which then counts instead. The proxy counts the cost of every model request and refuses new ones once the limit is reached. The run then stops and says why. A changed limit applies to runs that start later.
 
 - **A run can go over its limit by one request**, because a request's cost is only known when it ends. The first request alone costs about $0.05 with Claude's default model, and about $0.02 with Codex and GPT-6.2 Sol.
-- The limit is for each run. There is no limit for a day or a workspace, so also set one for the key in the Claude Console or on OpenAI's platform.
-- Costs use the list prices in `sandbox/providers`. Update the files there when prices change. A model without a price there cannot be used.
+- The limit is for each run. There is no limit for a day or a workspace, so also set one for the key in the Claude Console or on the other provider's page.
+- Costs of Claude and Codex use the list prices in `sandbox/providers`. Update the files there when prices change. A model without a price there cannot be used.
 - OpenAI charges 10% more for data that has to stay in one region. That is not counted.
 - When an agent is interrupted in the middle of an answer, the cost of that answer is an estimate.
 - Each run also records how long it used its sandbox.
@@ -174,12 +197,12 @@ Pages listen on a WebSocket at `/api/sessions/:id/live`. PostgreSQL tells every 
 
 Before a backend sends anything, it checks again that the person is signed in and still in the workspace. Someone who crashes or loses their connection can be shown as present for up to a minute.
 
-## Adding an agent
+## Adding a kind of agent
 
 A new kind of agent needs no change to how the runner, the server or the web app work:
 
 1. Write its adapter, as in `apps/runner/src/claude.ts`, and add it to `apps/runner/src/agents.ts`. Install its program in `sandbox/Dockerfile`.
 2. If it uses a new provider, add that to `packages/shared/src/agents.ts` and `apps/server/src/keys.ts`, and add a file to `sandbox/providers` that says what the proxy lets through and what it costs.
-3. Give a workspace the agent with `addAgent` from `packages/db/src/agents.ts`. Each run keeps a copy of its agent's settings, so a changed agent affects later runs only.
+3. Owners can then choose it under **Settings → Agents**.
 
-The image installs Claude's and Codex's adapters and programs, which are not part of this repository. The free tests replay a recording of a real run from `apps/runner/recordings`; `RECORD=1 npm run test:claude` makes a new one.
+The image installs the programs of all three kinds, and the adapters of Claude and Codex, which are not part of this repository. The free tests replay a recording of a real run from `apps/runner/recordings`; `RECORD=1 npm run test:claude` makes a new one.

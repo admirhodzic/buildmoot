@@ -12,7 +12,7 @@ Buildmoot is a web app where several people and several agents, such as Claude a
 - **Everyone sees the same thing.** Messages, agent work, changes and costs are live for the whole team. There are no private agent chats.
 - **Several agents work at once**, each on its own task in its own sandbox.
 - **Agents check each other, and people decide.** Nothing is merged before a person approves it.
-- **Your keys, your code.** Buildmoot is open source, and agents use your own Anthropic and OpenAI keys.
+- **Your keys, your code.** Buildmoot is open source, and agents use your own model accounts.
 
 > **Early stage.** Buildmoot runs on a developer's own computer and is not ready for real use. There is no released version or hosted service yet, and no outside team has tried it.
 
@@ -76,15 +76,18 @@ A session does not need a repository. Without one, agents write documents and ot
 
 **Working with agents**
 
-- **Claude and Codex**, side by side in one session. Each workspace uses its own Anthropic and OpenAI keys.
+- **Claude and Codex**, side by side in one session. Each workspace uses its own keys.
+- **Open-weight models:** connect any model with a compatible API, such as GLM or DeepSeek, by its address, key and prices. Agents use it through OpenCode.
+- **Your own agents:** add as many as you like, each with its own model, instructions and spending limit. An agent can be paused, or limited to reading and reviewing.
+- **Instructions for a repository** that every agent gets.
 - **Plans:** tasks have a responsible person, an agent, checks for "done", and other tasks they wait for. Buildmoot warns when tasks that could run at the same time expect to change the same files.
 - **Steering:** send a message to a working agent, interrupt it, or stop one or all of them. The message box shows who will receive a message before you send it.
 - **Live changes:** see each file change while the agent works.
-- **Spending limit:** each run has a limit, and stops when it is reached.
+- **Spending limit:** each run stops when it reaches its limit.
 
 **From changes to a pull request**
 
-- **Agent review:** when a workspace has both keys, the other provider's agent looks for problems first. You send its findings back to be fixed, or dismiss them.
+- **Agent review:** when a workspace has agents of two providers, the other one looks for problems first. You send its findings back to be fixed, or dismiss them.
 - **Merge queue:** work that fails the project's checks never joins the session's code. Conflicts go back to an agent, and a person approves the resolution.
 - **One pull request for each feature**, with a commit for each task that names its agents and the person who approved it.
 
@@ -102,8 +105,6 @@ One developer is building Buildmoot, in stages and without fixed dates. Plans ca
 
 **Next: a beta for outside teams**
 
-- Gemini CLI and open-weight models as agents
-- A page to add and change agents, with their own instructions, tools and limits
 - Roles: viewer, editor, maintainer and admin
 - Approval requests, when an agent wants to do something restricted
 - Budgets for a session and a workspace
@@ -115,6 +116,7 @@ One developer is building Buildmoot, in stages and without fixed dates. Plans ca
 
 **General release**
 
+- Google's agent
 - A paid hosted version, beside the open-source one
 - Supported self-hosting, and running agents on your own servers
 - GitLab and Bitbucket, Slack or Microsoft Teams, and Jira or Linear
@@ -151,7 +153,7 @@ You need Node.js 22.12 or newer, Git and Docker. Use Docker Engine 23.0.11, 25.0
    ```
 
 4. Start Buildmoot with `npm run dev`, then open http://localhost:5173.
-5. Under **Settings**, add an Anthropic or OpenAI key. To work on code, also connect a repository. Then start a session.
+5. Under **Settings**, add an Anthropic or OpenAI key, or an open-weight model. To work on code, also connect a repository. Then start a session.
 
 Agents use your provider keys, so their work costs money. `npm run db:down` stops the database and keeps its data.
 
@@ -196,6 +198,7 @@ To change the database, add a numbered SQL file to `packages/db/migrations`. The
 | `npm run test:sandbox`                    | Opens a repository in real sandboxes, tries to break out, and merges work. Takes a few minutes                                                                                                                |
 | `npm run test:claude`                     | Gives real Claude small tasks in real sandboxes. Needs `ANTHROPIC_API_KEY` in `.env` and costs up to about a dollar                                                                                           |
 | `npm run test:codex`                      | The same tests with real Codex. Needs `OPENAI_API_KEY` in `.env` and costs up to about a dollar                                                                                                               |
+| `npm run test:opencode`                   | The same tests with the open-weight models that Buildmoot marks as tested. Needs `OPENROUTER_API_KEY` in `.env` and costs less than a dollar                                                                  |
 | `npm run test:team`                       | Lets real Claude and real Codex resolve a conflict and find a planted bug. Needs both keys                                                                                                                    |
 | `npm run test:stage`                      | Rehearses crashes, a lost connection, invalid keys and several tasks at once with real Claude. With `OPENAI_API_KEY` too, Claude and Codex also build a small feature together. Costs up to about two dollars |
 | `npm run backup`                          | Saves the development database to `backups/`                                                                                                                                                                  |
@@ -214,4 +217,4 @@ Bug reports and ideas are welcome. Outside code is not accepted yet; see [CONTRI
 
 This project is licensed under the [GNU Affero General Public License v3.0](LICENSE) only (`AGPL-3.0-only`). If you modify it and let people use it over a network, you must offer them the source code of your version.
 
-Some agents are separate products with their own terms and are not part of this repository. For example, the Claude Agent SDK is covered by [Anthropic's Commercial Terms of Service](https://www.anthropic.com/legal/commercial-terms). Codex is open source under Apache-2.0.
+Some agents are separate products with their own terms and are not part of this repository. For example, the Claude Agent SDK is covered by [Anthropic's Commercial Terms of Service](https://www.anthropic.com/legal/commercial-terms). Codex is open source under Apache-2.0, and OpenCode under MIT.

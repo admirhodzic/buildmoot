@@ -1,3 +1,5 @@
+import type { ModelSettings } from "@buildmoot/shared";
+import type { Network } from "../../../sandbox/addresses.mjs";
 import { Readable, type Writable } from "node:stream";
 
 /** What a script reads. The size tells it where the end is, because Docker sometimes does not. */
@@ -65,6 +67,10 @@ export interface SandboxOptions {
     provider: string;
     key: string;
     url: string;
+    /** What the proxy has to know about an open-weight model, for the provider "open". */
+    open?: ModelSettings;
+    /** Where an open-weight model may be. */
+    network?: Network;
     /** What the sandbox may spend, in millionths of a dollar. */
     limit: number;
     onUsage: (usage: Usage) => void;

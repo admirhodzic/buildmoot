@@ -1,16 +1,23 @@
+import type { ModelSettings } from "@buildmoot/shared";
 import type { AgentAdapter } from "./agent.ts";
 import { startClaude } from "./claude.ts";
 import { startCodex } from "./codex.ts";
+import { startOpenCode } from "./opencode.ts";
 import type { Sandbox } from "./sandbox.ts";
+
+export interface AgentOptions {
+  cwd: string;
+  model: string;
+  rules: string;
+  /** More about the model, for a program that works with any. */
+  endpoint?: ModelSettings | null;
+}
 
 /** A program that can do the work of an agent. */
 export interface AgentKind {
-  /** For agents that do not choose one themselves. */
-  model: string;
-  start(
-    sandbox: Sandbox,
-    options: { cwd: string; model: string; rules: string },
-  ): AgentAdapter;
+  /** For agents that do not choose one themselves. Open-weight models have no standard one. */
+  model?: string;
+  start(sandbox: Sandbox, options: AgentOptions): AgentAdapter;
 }
 
 /**
@@ -28,4 +35,5 @@ export const agentKinds = (
     model: env.CODEX_MODEL || "gpt-6.2-sol",
     start: startCodex,
   },
+  opencode: { start: startOpenCode },
 });

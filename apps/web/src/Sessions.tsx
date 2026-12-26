@@ -113,10 +113,12 @@ export function useProjects(workspaceId: string) {
     );
   };
   useEffect(load, [path]);
-  const missingFor = ({ name, provider }: Agent) =>
-    providers && !providers.includes(provider)
-      ? `${name} needs ${aKeyOf(provider)} first.`
-      : null;
+  const missingFor = ({ name, provider, isPaused }: Agent) =>
+    isPaused
+      ? `${name} is paused.`
+      : providers && !providers.includes(provider)
+        ? `${name} needs ${aKeyOf(provider)} first.`
+        : null;
   return {
     ...{ projects: projects ?? [], missingFor, load },
     isLoaded: projects !== null,
@@ -320,7 +322,9 @@ function NewSession({ workspace, onStart }: NewSessionProps) {
         {missing ? (
           <>
             {missing}{" "}
-            <a {...follow(settingsPath("agents"))}>Add it in Settings</a>
+            <a {...follow(settingsPath(agent.isPaused ? "agents" : "models"))}>
+              {agent.isPaused ? "See the agents" : "Add it in Settings"}
+            </a>
           </>
         ) : (
           way !== null && hint
@@ -339,7 +343,7 @@ interface SetupProps {
 /** What a new workspace still needs before agents can work. */
 function Setup({ isOwner, hasRepository, hasKey }: SetupProps) {
   const steps = [
-    ["Add an API key of Anthropic or OpenAI", hasKey, "agents"],
+    ["Add an API key, such as Anthropic’s or OpenAI’s", hasKey, "models"],
     [
       "Connect a repository from GitHub, to work on code",
       ...([hasRepository, "repositories"] as const),

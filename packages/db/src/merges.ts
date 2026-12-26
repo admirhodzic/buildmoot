@@ -8,7 +8,7 @@ import {
 } from "./events.ts";
 import type { Pool, Transaction } from "./index.ts";
 import { ProjectNotFound, type CheckoutJob } from "./projects.ts";
-import { addRun, KeyMissing, RunNotFound } from "./runs.ts";
+import { addRun, isMissing, RunNotFound } from "./runs.ts";
 import { startWaiting, TaskProblem } from "./tasks.ts";
 
 /** The attempt is over, or it belongs to another runner. */
@@ -381,9 +381,8 @@ async function end(
         because: result.result,
       },
     ).catch((error: unknown) => {
-      // Both are found out before anything is written. A person can send the work back later.
-      if (!(error instanceof KeyMissing || error instanceof ProjectNotFound))
-        throw error;
+      // A person can send the work back later.
+      if (!isMissing(error)) throw error;
     });
     return {};
   });

@@ -186,6 +186,7 @@ function Loaded(props: LoadedProps) {
   const isKnown = (person: string | null | undefined) =>
     !person ||
     person in details.people ||
+    person in details.formerAgents ||
     details.agents.some((a) => a.id === person);
   const isNew =
     conversation.items.some((i) => !isKnown(i.by)) ||
@@ -199,7 +200,7 @@ function Loaded(props: LoadedProps) {
   const context: SessionContext = {
     ...{ details, name, me, conversation, list, files, projects },
     ...{ project, setProject, fail: setProblem },
-    ...{ reloadProjects: load, show },
+    ...{ show, reloadProjects: () => (load(), void onNewName()) },
     missingFor: (agent) =>
       missingFor(agent) ??
       (projects.length > 0 && !project
@@ -210,6 +211,7 @@ function Loaded(props: LoadedProps) {
       (who && details.people[who]) ||
       live.present.find((p) => p.id === who)?.login || // has just joined
       details.agents.find((a) => a.id === who)?.name ||
+      (who && details.formerAgents[who]) ||
       (who ? "Someone" : "Nobody"),
     send: async (path, body = {}, method = "POST") => {
       setProblem("");

@@ -1625,3 +1625,38 @@ blockquote {
     width: 2.75rem;
   }
 }
+
+/* Agents and their models in the settings */
+.agent-card h3 .pill,
+.card > .row > h3 .pill {
+  margin-inline-start: 0.25rem;
+  vertical-align: 1px;
+}
+.agent-card .who {
+  display: flex;
+  align-items: center;
+  gap: 0.75rem;
+  min-width: 0;
+}
+.agent-card .row > .buttons,
+.card > .row > .buttons {
+  flex: none;
+}
+.prices {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 0.75rem;
+}
+.prices > .help {
+  grid-column: 1 / -1;
+}
+.break {
+  overflow-wrap: anywhere;
+}
+@media (max-width: 40rem) {
+  .agent-card > .row,
+  .card > .row:has(> .buttons > :nth-child(2)) {
+    align-items: start;
+    flex-direction: column;
+  }
+}

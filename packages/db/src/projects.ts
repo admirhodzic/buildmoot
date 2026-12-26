@@ -60,7 +60,7 @@ export async function listProjects(
 ): Promise<Project[]> {
   const { rows } = await pool.query<Project>(
     `SELECT p.id, p.full_name AS "fullName", p.default_branch AS "defaultBranch",
-       p.setup_command AS "setupCommand", p.check_command AS "checkCommand", p.auto_review AS "autoReview",
+       p.setup_command AS "setupCommand", p.check_command AS "checkCommand", p.auto_review AS "autoReview", p.instructions,
        (SELECT json_build_object('status', c.status, 'commit', c.commit_sha, 'output', c.output, 'problem', c.problem)
         FROM checkout c WHERE c.project_id = p.id ORDER BY c.created_at DESC LIMIT 1) AS checkout
      FROM project p WHERE p.workspace_id = $2 AND ${IS_MEMBER} ORDER BY p.full_name`,
@@ -89,21 +89,21 @@ export async function connectProject(
   if (!rowCount) throw new ProjectNotFound();
 }
 
-const tidyCommand = (command: string) =>
-  command.replaceAll("\0", "").toWellFormed();
+const tidyText = (text: string) => text.replaceAll("\0", "").toWellFormed();
 
 export async function changeProject(
   pool: Pool,
   personId: string,
   projectId: string,
-  { setupCommand, checkCommand, autoReview }: ProjectSettings,
+  { setupCommand, checkCommand, autoReview, instructions }: ProjectSettings,
 ): Promise<void> {
   const { rowCount } = await pool.query(
-    `UPDATE project p SET setup_command = $3, check_command = $4, auto_review = $5
+    `UPDATE project p SET setup_command = $3, check_command = $4, auto_review = $5, instructions = $6
      WHERE p.id = $2 AND ${IS_OWNER}`,
     [
-      ...[personId, projectId, tidyCommand(setupCommand)],
-      ...[tidyCommand(checkCommand), autoReview],
+      ...[personId, projectId, tidyText(setupCommand)],
+      ...[tidyText(checkCommand), autoReview],
+      tidyText(instructions).trim(),
     ],
   );
   if (!rowCount) throw new ProjectNotFound();

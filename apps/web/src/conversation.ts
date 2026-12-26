@@ -38,6 +38,8 @@ export interface Run extends Omit<
   at: string;
   /** The name of the agent that does it. */
   agent: string;
+  /** Null for runs from before there were several agents. */
+  agentId: string | null;
   /** Whether a runner has it. Before that it waits for its turn. */
   isTaken: boolean;
   /** Whether the agent has begun. */
@@ -249,6 +251,7 @@ export function toConversation(events: SessionEvent[]): Conversation {
         ...about,
         ...payload,
         agent: payload.agent?.name ?? FIRST_AGENT.name,
+        agentId: payload.agent?.id ?? null,
         ...{ isTaken: false, hasStarted: false, made: [] },
         stopping: false,
         cost: 0,

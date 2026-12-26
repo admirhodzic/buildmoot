@@ -14,6 +14,7 @@ import { createInterface } from "node:readline";
 import { setTimeout as sleep } from "node:timers/promises";
 import { test, type TestContext } from "node:test";
 import { fileURLToPath } from "node:url";
+import { PROVIDERS, TESTED_MODELS } from "@buildmoot/shared";
 
 type Answer = (response: ServerResponse, body: any) => void;
 const MODEL = "claude-sonnet-5-6"; // $2 in, $10 out, for a million tokens
@@ -34,6 +35,7 @@ async function setup(
   answer: Answer = (response) => response.end('{"usage":{}}'),
   provider = "anthropic",
   file = fileURLToPath(new URL("../../../sandbox/proxy.mjs", import.meta.url)),
+  more: (host: string) => object = () => ({}),
 ) {
   const received: { headers: IncomingMessage["headers"]; body: any }[] = [];
   const anthropic = createServer(async (request, response) => {
@@ -54,7 +56,7 @@ async function setup(
     port: 0,
     model: {
       ...{ provider, key: "real-key", token: "run-token" },
-      ...{ url, limit },
+      ...{ url, limit, ...more(new URL(url).host) },
     },
   };
   proxy.stdin.write(`${JSON.stringify(settings)}\n`);
@@ -73,7 +75,7 @@ async function setup(
     fetch(`http://127.0.0.1:${JSON.parse(line).ready}${path}`, {
       method: "POST",
       headers: {
-        ...(provider === "openai"
+        ...(["openai", "open"].includes(provider)
           ? { authorization: `Bearer ${token}`, originator: "codex" }
           : { "x-api-key": token, "anthropic-beta": "b" }),
         cookie: "x",
@@ -417,6 +419,143 @@ test("another provider needs only its own file", async (t) => {
     assert.deepEqual(reports.at(-1), { spent: 120, limited: true }),
   );
   assert.equal(received.length, 2);
+});
+
+const CHAT = "/chat/completions";
+const GLM = TESTED_MODELS[0]!; // $1.40 in, $0.26 from the cache, $4.40 out, for a million tokens
+const setupOpen = async (
+  t: TestContext,
+  {
+    limit = 1_000_000,
+    answer,
+    more,
+  }: {
+    limit?: number;
+    answer?: Answer;
+    more?: (host: string) => object;
+  } = {},
+) => {
+  const s = await setup(
+    ...([t, limit, answer, "open", undefined] as const),
+    (host) => ({
+      ...{ url: `http://${host}/api/v1`, open: GLM },
+      ...{ network: { privateHosts: [host] }, ...more?.(host) },
+    }),
+  );
+  const ask = (body: object = {}, path = CHAT, token?: string) =>
+    s.ask(
+      {
+        ...{ model: GLM.model, stream: true, max_tokens: 1000 },
+        ...{ messages: [{ role: "user", content: "Hi" }], ...body },
+      },
+      ...[token, path],
+    );
+  return { ...s, ask };
+};
+
+test("OpenCode reaches only its own model, and only where the run allows", async (t) => {
+  const { ask, received } = await setupOpen(t);
+  assert.equal((await ask())[0], 200);
+  const [{ headers, body } = assert.fail()] = received;
+  assert.equal(headers.authorization, "Bearer real-key");
+  assert.deepEqual(body.stream_options, { include_usage: true });
+  assert.equal(body.provider, undefined); // only OpenRouter knows it
+  const picture = (url: string) => ({
+    messages: [
+      { role: "user", content: [{ type: "image_url", image_url: { url } }] },
+    ],
+  });
+  assert.equal((await ask(picture("data:image/png;base64,AA")))[0], 200);
+  for (const wrong of [
+    { model: "openai/gpt-6.3-astra" },
+    { provider: { only: ["x"] } },
+    { plugins: [{ id: "web" }] },
+    { models: ["other"] },
+    { tools: [{ type: "openrouter:web_search" }] },
+    picture("https://evil.example"),
+  ])
+    assert.equal((await ask(wrong))[0], 403, JSON.stringify(wrong));
+  assert.equal((await ask({}, "/models"))[0], 403);
+  assert.equal((await ask({}, CHAT, "real-key"))[0], 401);
+  assert.equal(received.length, 2);
+});
+
+test("an open-weight model in a private network is never reached", async (t) => {
+  for (const [name, network] of [
+    ["127.0.0.1", {}],
+    ["localhost", { blocked: [] }],
+    ["127.0.0.1", { privateHosts: ["127.0.0.1:1"] }],
+  ] as const) {
+    const { ask, received } = await setupOpen(t, {
+      more: (host) => ({
+        ...{ url: `https://${name}:${host.split(":")[1]}/v1`, network },
+      }),
+    });
+    const [status, text] = await ask();
+    assert.equal(status, 403);
+    assert.match(text, /cannot be used: .*(not public|private network)/);
+    assert.equal(received.length, 0);
+  }
+});
+
+test("the cost of an open-weight model is counted with the prices that people entered", async (t) => {
+  let usage: object | null = {
+    ...{ prompt_tokens: 1000, completion_tokens: 100, cost: 0.5 },
+    prompt_tokens_details: { cached_tokens: 400 },
+  };
+  const { ask, reports } = await setupOpen(t, {
+    limit: 5000,
+    answer(response, { stream }) {
+      if (!stream) return response.end(JSON.stringify({ usage }));
+      response.writeHead(200, { "content-type": "text/event-stream" });
+      const say = (event: object) =>
+        response.write(`data: ${JSON.stringify(event)}\n\n`);
+      say({ choices: [{ delta: { content: '"usage"' } }], usage: null });
+      if (usage) say({ choices: [], usage });
+      response.end("data: [DONE]\n\n");
+    },
+  });
+  // 600 × 1.4 + 400 × 0.26 + 100 × 4.4. What the address says that it cost does not count.
+  await ask();
+  await soon(() => assert.equal(reports.at(-1)!.spent, 1384));
+  await ask({ stream: false });
+  await soon(() => assert.equal(reports.at(-1)!.spent, 2768));
+  usage = null;
+  await ask(); // without a count, it is guessed and not free
+  await soon(() => assert.ok(reports.at(-1)!.spent > 2768));
+  usage = { prompt_tokens: 4000, completion_tokens: 0 };
+  await ask();
+  const [status, text] = await ask();
+  assert.equal(status, 400); // OpenCode repeats a request after some others
+  assert.match(text, /spending limit/);
+  assert.equal(reports.at(-1)!.limited, true);
+});
+
+test("the models that people can choose cost what Buildmoot says", async () => {
+  for (const [provider, { models }] of Object.entries(PROVIDERS)) {
+    const file = `../../../sandbox/providers/${provider}.mjs`;
+    const { meter } = await import(file);
+    for (const { id, price } of models) {
+      const usage = meter(
+        { model: id, max_tokens: 0, max_output_tokens: 0 },
+        0,
+      );
+      const words = (input: number, output: number) => {
+        const counts = { input_tokens: input, output_tokens: output };
+        const m = meter({ model: id }, 0);
+        m.accept();
+        m.read(
+          Buffer.from(JSON.stringify({ model: id, usage: counts })),
+          false,
+        );
+        m.end(false);
+        return m.cost(false);
+      };
+      assert.ok(usage);
+      assert.equal(words(1000, 0), 1000 * price[0], id);
+      assert.equal(words(0, 1000), 1000 * price[1], id);
+    }
+  }
 });
 
 const SOL = "gpt-6.2-sol"; // $2 in, $10 out, for a million tokens

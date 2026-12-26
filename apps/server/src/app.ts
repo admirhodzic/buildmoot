@@ -6,6 +6,7 @@ import fastifyStatic from "@fastify/static";
 import fastifyWebsocket from "@fastify/websocket";
 import Fastify, { type FastifyError, type FastifyInstance } from "fastify";
 import {
+  AgentUnavailable,
   CannotDelete,
   CannotPublish,
   FileNotFound,
@@ -18,6 +19,7 @@ import {
   RunNotFound,
   SessionExists,
   SessionNotFound,
+  SettingsProblem,
   TaskNotFound,
   TaskProblem,
   type Pool,
@@ -86,6 +88,8 @@ export function createApp(
       });
     }
     if (
+      error instanceof AgentUnavailable ||
+      error instanceof SettingsProblem ||
       error instanceof CannotDelete ||
       error instanceof CannotPublish ||
       error instanceof TaskProblem ||

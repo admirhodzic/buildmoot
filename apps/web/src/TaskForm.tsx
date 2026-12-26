@@ -220,8 +220,14 @@ function TaskForm(props: TaskFormProps) {
           {details.agents.map((a) => (
             <option key={a.id} value={a.id}>
               {a.name}
+              {a.isPaused ? " (paused)" : a.isReadOnly ? " (only reads)" : ""}
             </option>
           ))}
+          {draft.agentId in details.formerAgents && (
+            <option value={draft.agentId}>
+              {details.formerAgents[draft.agentId]} (removed)
+            </option>
+          )}
         </select>
       </label>
       {others.length > 0 && (

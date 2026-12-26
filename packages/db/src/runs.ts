@@ -4,6 +4,7 @@ import {
   type Actor,
   type EventPayloads,
   type FileRef,
+  type ModelSettings,
   type CodeState,
   type Finding,
   type Plan,
@@ -20,6 +21,7 @@ import { checkFiles, saveMade, type MadeFile } from "./files.ts";
 import { transaction, type Pool, type Transaction } from "./index.ts";
 import { ProjectNotFound, type CheckoutJob } from "./projects.ts";
 import { findWork, withdrawApprovals } from "./merges.ts";
+import { OPEN_MODEL } from "./models.ts";
 import { addReview, saveFindings } from "./reviews.ts";
 import {
   addPlan,
@@ -49,6 +51,13 @@ export class KeyMissing extends Error {
     this.provider = provider;
   }
 }
+/** The agent takes no work, or not this, in words for people. */
+export class AgentUnavailable extends Error {}
+/** Whether a run could not be added because something is missing for it. Nothing was written then. */
+export const isMissing = (error: unknown): boolean =>
+  error instanceof KeyMissing ||
+  error instanceof ProjectNotFound ||
+  error instanceof AgentUnavailable;
 /** The run is over, or it belongs to another runner. Whoever gets this must stop working on it. */
 export class RunEnded extends Error {}
 
@@ -116,20 +125,37 @@ export async function addRun(
     name: string;
     provider: string;
     has_key: boolean;
+    paused: boolean;
+    read_only: boolean;
+    is_removed: boolean;
   }>(
-    `SELECT gen_random_uuid() AS id, p.full_name, w.run_limit_micros AS limit,
-       a.id AS agent_id, a.name, a.provider,
+    `SELECT gen_random_uuid() AS id, p.full_name, coalesce(a.limit_micros, w.run_limit_micros) AS limit,
+       a.id AS agent_id, a.name, a.provider, a.paused, a.read_only, a.removed_at IS NOT NULL AS is_removed,
        EXISTS (SELECT FROM provider_key k WHERE k.workspace_id = w.id AND k.provider = a.provider) AS has_key
      FROM session s JOIN workspace w ON w.id = s.workspace_id JOIN agent a ON a.workspace_id = w.id
        LEFT JOIN project p ON p.id = $1 AND p.workspace_id = w.id
-     WHERE ($1::uuid IS NULL OR p.id IS NOT NULL) AND s.id = $2 AND ($3::uuid IS NULL OR a.id = $3)
-     ORDER BY a.created_at, a.id LIMIT 1`,
+     WHERE ($1::uuid IS NULL OR p.id IS NOT NULL) AND s.id = $2 AND (a.id = $3 OR $3::uuid IS NULL AND a.removed_at IS NULL)
+     ORDER BY a.paused, a.created_at, a.id LIMIT 1 FOR SHARE OF a`,
     [projectId, sessionId, agentId],
   );
   if (!rows[0]) throw new ProjectNotFound();
+  const { name } = rows[0];
+  if (rows[0].is_removed)
+    throw new AgentUnavailable(
+      `${name} was removed. Choose another agent for this task first.`,
+    );
+  if (rows[0].paused)
+    throw new AgentUnavailable(
+      `${name} is paused, so it takes no new work. An owner can resume it.`,
+    );
+  // Its run would become the newest on the task, without the work that is there already.
+  if (rows[0].read_only && revises)
+    throw new AgentUnavailable(
+      `${name} only reads, so it cannot change this work. Choose another agent for this task first.`,
+    );
   if (!rows[0].has_key) throw new KeyMissing(rows[0].provider);
   const { id: runId, full_name: repository, limit } = rows[0];
-  const agent = { id: rows[0].agent_id, name: rows[0].name };
+  const agent = { id: rows[0].agent_id, name };
   let { taskId, causedBy } = rest;
   if (!taskId && !isPlan && !reviews) {
     const nothing = { checks: [], waitsFor: [], files: [] };
@@ -158,8 +184,8 @@ export async function addRun(
   );
   await client.query(
     `INSERT INTO run (id, session_id, project_id, task, retry_of, request_seq, limit_micros,
-       agent_id, agent_name, agent_kind, provider, model, instructions, task_id, revises, feedback, reviews, without_repository)
-     SELECT $1, $2, $3, $4, $5, $6, $7, id, name, kind, provider, model, instructions, $9, $10, $11, $12, $13
+       agent_id, agent_name, agent_kind, provider, model, instructions, read_only, task_id, revises, feedback, reviews, without_repository)
+     SELECT $1, $2, $3, $4, $5, $6, $7, id, name, kind, provider, model, instructions, read_only, $9, $10, $11, $12, $13
      FROM agent WHERE id = $8`,
     [
       runId,
@@ -354,6 +380,8 @@ export interface RunJob extends CheckoutJob {
   feedback: string | null;
   /** The finished work that the agent only looks at. */
   reviews: string | null;
+  /** What every agent that works on the repository gets. */
+  repositoryInstructions: string;
   /** Has to succeed before the work can join the session's code. */
   checkCommand: string;
   /** Who does it, as it was when the run was requested. */
@@ -369,6 +397,10 @@ export interface RunningAgent {
   /** Null for the model that the server's operator chose. */
   model: string | null;
   instructions: string;
+  /** Nothing that it changes is saved. */
+  isReadOnly: boolean;
+  /** Where its model is, as it is when the run starts. Only for open-weight models. */
+  endpoint: ModelSettings | null;
 }
 
 export interface Changes extends ChangeCount {
@@ -386,7 +418,7 @@ export const RUNS_PER_WORKSPACE = 3;
 
 /**
  * For runners. Takes the oldest waiting run whose workspace has room for it, or returns null. It starts
- * from the session's newest code. Two runners never get the same one.
+ * from the session's newest code. Those of a paused agent wait too. Two runners never get the same one.
  */
 export function claimRun(pool: Pool, runnerId: string): Promise<RunJob | null> {
   return transaction(pool, (client) => claim(client, runnerId));
@@ -402,7 +434,8 @@ async function claim(
        SELECT step_id FROM session_code c WHERE c.session_id = r.session_id AND c.project_id = r.project_id)
      FROM (
        SELECT q.id, q.project_id FROM run q JOIN session s ON s.id = q.session_id
-       WHERE q.status = 'queued' AND (q.project_id IS NOT NULL OR q.without_repository) AND $2 > (
+       WHERE q.status = 'queued' AND (q.project_id IS NOT NULL OR q.without_repository)
+         AND NOT EXISTS (SELECT FROM agent a WHERE a.id = q.agent_id AND a.paused) AND $2 > (
          SELECT count(*) FROM run b JOIN session bs ON bs.id = b.session_id
          WHERE b.status = 'running' AND bs.workspace_id = s.workspace_id)
        ORDER BY q.created_at LIMIT 1 FOR UPDATE OF q SKIP LOCKED) next LEFT JOIN project p ON p.id = next.project_id
@@ -414,10 +447,13 @@ async function claim(
         WHERE e.session_id = r.session_id AND e.seq = r.request_seq) AS owner,
        r.limit_micros AS "limit", r.base_step AS base,
        (SELECT run_id FROM code_step WHERE id = r.base_step) AS continues, json_build_object('id', r.agent_id, 'name', r.agent_name,
-         'kind', r.agent_kind, 'provider', r.provider, 'model', r.model, 'instructions', r.instructions) AS agent,
+         'kind', r.agent_kind, 'provider', r.provider, 'model', r.model, 'instructions', r.instructions, 'isReadOnly', r.read_only,
+         'endpoint', (SELECT ${OPEN_MODEL} FROM open_model o WHERE r.provider = 'open:' || o.id AND o.workspace_id = (
+           SELECT workspace_id FROM session WHERE id = r.session_id))) AS agent,
        p.github_id::float8 AS "githubId", p.installation_id::float8 AS "installationId",
        p.full_name AS "fullName", p.default_branch AS "defaultBranch",
-       coalesce(p.setup_command, '') AS "setupCommand", coalesce(p.check_command, '') AS "checkCommand"`,
+       coalesce(p.setup_command, '') AS "setupCommand", coalesce(p.check_command, '') AS "checkCommand",
+       coalesce(p.instructions, '') AS "repositoryInstructions"`,
     [runnerId, RUNS_PER_WORKSPACE],
   );
   return rows[0] ?? null;
@@ -520,9 +556,9 @@ export async function recordProgress(
   await runCommand(pool, agent(job, runnerId, step), work);
 }
 
-// Not for a run that only plans or reviews, whatever its runner says.
+// Not for a run that only plans, reviews or reads, whatever its runner says.
 const SAVE_CHANGES = `INSERT INTO run_changes (run_id, patch, since)
-  SELECT id, $2, $3 FROM run WHERE id = $1 AND task_id IS NOT NULL
+  SELECT id, $2, $3 FROM run WHERE id = $1 AND task_id IS NOT NULL AND NOT read_only
   ON CONFLICT (run_id) DO UPDATE SET patch = excluded.patch, since = excluded.since`;
 
 /** Replaces what is saved of the agent's changes while it works, and tells everyone. */
@@ -567,8 +603,7 @@ async function reviewByItself(
   await addReview(context, request, id, work, causedBy).catch(
     (error: unknown) => {
       // Found out before anything is written. People can still decide without a review.
-      if (!(error instanceof KeyMissing || error instanceof ProjectNotFound))
-        throw error;
+      if (!isMissing(error)) throw error;
     },
   );
 }

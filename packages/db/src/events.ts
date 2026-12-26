@@ -348,8 +348,10 @@ export async function readSession(
           p.id IN (SELECT responsible_id FROM task WHERE session_id = s.id) OR
           p.id::text IN (SELECT actor_id FROM event WHERE session_id = s.id AND actor_type = 'person')) AS people,
        (SELECT json_agg(person_id) FROM member WHERE workspace_id = w.id) AS members,
-       (SELECT json_agg(json_build_object('id', a.id, 'name', a.name, 'provider', a.provider) ORDER BY a.created_at, a.id)
-        FROM agent a WHERE a.workspace_id = w.id) AS agents,
+       (SELECT json_agg(json_build_object('id', a.id, 'name', a.name, 'provider', a.provider,
+          'isPaused', a.paused, 'isReadOnly', a.read_only) ORDER BY a.created_at, a.id)
+        FROM agent a WHERE a.workspace_id = w.id AND a.removed_at IS NULL) AS agents,
+       (SELECT json_object_agg(a.id, a.name) FROM agent a WHERE a.workspace_id = w.id AND a.removed_at IS NOT NULL) AS former_agents,
        (SELECT project_id FROM run WHERE session_id = s.id ORDER BY request_seq DESC LIMIT 1) AS project_id,
        coalesce((SELECT without_repository FROM run WHERE session_id = s.id ORDER BY request_seq DESC LIMIT 1),
          s.without_repository) AS without_repository
@@ -367,7 +369,8 @@ export async function readSession(
     workspace: session.workspace,
     people: session.people,
     members: session.members,
-    agents: session.agents,
+    agents: session.agents ?? [],
+    formerAgents: session.former_agents ?? {},
     projectId: session.project_id,
     withoutRepository: session.without_repository,
   };

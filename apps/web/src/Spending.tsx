@@ -2,6 +2,7 @@ import { useCallback, useEffect, useState, type FormEvent } from "react";
 import {
   dollars,
   MAX_RUN_LIMIT,
+  LIMIT_STEP,
   MIN_RUN_LIMIT,
   PROVIDERS,
   type Provider,
@@ -9,6 +10,7 @@ import {
   type Workspace,
 } from "@buildmoot/shared";
 import { api, messageOf } from "./api.ts";
+import { OpenModels } from "./Models.tsx";
 import { Action, confirmed, Pill } from "./ui.tsx";
 
 /** The workspace's keys for its agents' models, and what each run may cost. Only owners can change them. */
@@ -46,57 +48,66 @@ export function SpendingSettings({ workspace }: { workspace: Workspace }) {
   };
   if (!spending) return problem ? <p role="alert">{problem}</p> : null;
 
-  const saved = (spending.runLimit / 1e6).toFixed(2);
+  const saved = dollars(spending.runLimit).slice(1);
   const saveLimit = (e: FormEvent) => {
     e.preventDefault();
-    const cents = Math.round(Number(limit) * 100);
-    if (!busy) void act("PUT", "run-limit", { limit: cents * 10_000 });
+    const steps = Math.round((Number(limit) * 1e6) / LIMIT_STEP);
+    if (!busy) void act("PUT", "run-limit", { limit: steps * LIMIT_STEP });
   };
   return (
-    <article className="card">
-      {Object.entries(PROVIDERS).map(([id, provider]) => (
-        <ProviderKey
-          key={id}
-          provider={provider}
-          saved={spending.keys.find((k) => k.provider === id)}
-          isOwner={isOwner}
-          canSave={isOwner && spending.canStoreKeys}
-          busy={busy}
-          onSave={(key) => act("PUT", `keys/${id}`, { key })}
-          onRemove={() => void act("DELETE", `keys/${id}`)}
-        />
-      ))}
-      {isOwner && !spending.canStoreKeys && (
-        <p>
-          This server cannot store keys yet. Whoever runs it needs to set{" "}
-          <code>KEY_ENCRYPTION_KEY</code>.
-        </p>
-      )}
-      {isOwner ? (
-        <form className="inline" onSubmit={saveLimit}>
-          <label>
-            Limit for each run, in US dollars
-            <input
-              type="number"
-              value={limit ?? saved}
-              onChange={(e) => setLimit(e.target.value)}
-              min={MIN_RUN_LIMIT / 1e6}
-              max={MAX_RUN_LIMIT / 1e6}
-              step="0.01"
-              required
-            />
-          </label>
-          {limit !== null && limit !== saved && (
-            <button className="button primary" disabled={busy}>
-              Save
-            </button>
-          )}
-        </form>
-      ) : (
-        <p>Each run can cost up to {dollars(spending.runLimit)}.</p>
-      )}
-      {problem && <p role="alert">{problem}</p>}
-    </article>
+    <div className="stack">
+      <article className="card">
+        {Object.entries(PROVIDERS).map(([id, provider]) => (
+          <ProviderKey
+            key={id}
+            provider={provider}
+            saved={spending.keys.find((k) => k.provider === id)}
+            isOwner={isOwner}
+            canSave={isOwner && spending.canStoreKeys}
+            busy={busy}
+            onSave={(key) => act("PUT", `keys/${id}`, { key })}
+            onRemove={() => void act("DELETE", `keys/${id}`)}
+          />
+        ))}
+        {isOwner && !spending.canStoreKeys && (
+          <p>
+            This server cannot store keys yet. Whoever runs it needs to set{" "}
+            <code>KEY_ENCRYPTION_KEY</code>.
+          </p>
+        )}
+        {isOwner ? (
+          <form className="inline" onSubmit={saveLimit}>
+            <label>
+              Limit for each run, in US dollars
+              <input
+                type="number"
+                value={limit ?? saved}
+                onChange={(e) => setLimit(e.target.value)}
+                min={MIN_RUN_LIMIT / 1e6}
+                max={MAX_RUN_LIMIT / 1e6}
+                step={LIMIT_STEP / 1e6}
+                required
+              />
+            </label>
+            {limit !== null && limit !== saved && (
+              <button className="button primary" disabled={busy}>
+                Save
+              </button>
+            )}
+          </form>
+        ) : (
+          <p>Each run can cost up to {dollars(spending.runLimit)}.</p>
+        )}
+        <p className="help">An agent can have a limit of its own.</p>
+        {problem && <p role="alert">{problem}</p>}
+      </article>
+      <h3>Open-weight models</h3>
+      <p className="help">
+        Models of other companies, or on your own servers. Agents work with them
+        through OpenCode.
+      </p>
+      <OpenModels workspace={workspace} spending={spending} />
+    </div>
   );
 }
 

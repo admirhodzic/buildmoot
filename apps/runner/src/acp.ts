@@ -13,6 +13,9 @@ const REASONS: Record<string, "finished" | "stopped" | "limit" | "refused"> = {
   refusal: "refused",
 };
 
+/** The message is in the conversation already, so it is not repeated. */
+const LATE = "The message above came while you were finishing. Handle it now.";
+
 interface AcpOptions {
   /** The agent's own settings for a new session. */
   meta?: object;
@@ -22,11 +25,18 @@ interface AcpOptions {
   title?: string;
   /** For agents whose commands can go on after a stop. */
   endCommands?: () => Promise<void>;
+  /** For agents that take no message during a turn through the protocol itself. */
+  steering?: {
+    /** Gives the agent a message after its current step, if the turn goes on. Returns the message's id. */
+    give(sessionId: string, text: string): Promise<string>;
+    /** Whether the model got all of these. */
+    hasSeen(sessionId: string, ids: string[]): Promise<boolean>;
+  };
 }
 
 export function createAcpAdapter(
   agent: SandboxProcess,
-  { meta, mode, title, endCommands }: AcpOptions,
+  { meta, mode, title, endCommands, steering }: AcpOptions,
 ): AgentAdapter {
   const events = new PassThrough({ objectMode: true, highWaterMark: 1000 });
   events.on("error", () => {}); // whoever reads the events gets it too
@@ -44,6 +54,16 @@ export function createAcpAdapter(
   let steered: string[] = []; // sent during this turn
   let ended: Error | undefined;
   let mayHaveLeft = false; // commands that go on although the agent is done
+  let given: string[] = []; // messages of this turn that the model may not have got
+  /** Begins another turn if a message came too late for this one. */
+  const goOn = async () => {
+    const ids = given.splice(0);
+    if (!ids.length || interrupted) return false;
+    if (await steering!.hasSeen(sessionId, ids)) return false;
+    emit({ type: "text", text: "\n\n" });
+    beginTurn(LATE);
+    return true;
+  };
   const clean = async () => {
     if (mayHaveLeft) await endCommands?.();
     mayHaveLeft = false;
@@ -142,6 +162,7 @@ export function createAcpAdapter(
     turn = call("session/prompt", say(text))
       .then(async ({ stopReason }) => {
         if (stopReason === "cancelled") await clean();
+        if (!redirecting && (await goOn())) return;
         turn = null;
         // After a redirection the next turn follows at once, so nothing has ended.
         if (!redirecting || interrupted)
@@ -171,11 +192,18 @@ export function createAcpAdapter(
       let next = text;
       if (turn && interrupt) {
         redirecting = true;
+        given = [];
         cancel();
         await turn;
         redirecting = false;
         // The agent may not have come to these yet, so it gets them again.
         next = [...steered, text].join("\n");
+      } else if (turn && steering) {
+        given.push(await steering.give(sessionId, text));
+        steered.push(text);
+        // It may have ended meanwhile. The message is in the conversation then, but nobody works on it.
+        if (turn === null) await goOn();
+        return;
       } else if (turn) {
         const { outcome } = await call("_session/steering", {
           ...say(text),

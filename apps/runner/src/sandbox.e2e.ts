@@ -3,10 +3,11 @@
 import assert from "node:assert/strict";
 import { execFileSync, spawn } from "node:child_process";
 import { once } from "node:events";
-import type { AddressInfo } from "node:net";
+import { createServer, type AddressInfo } from "node:net";
 import { PassThrough } from "node:stream";
 import { setTimeout as sleep } from "node:timers/promises";
 import { after, before, describe, test } from "node:test";
+import { TESTED_MODELS } from "@buildmoot/shared";
 import {
   createFakeGitHub,
   FAKE_APP,
@@ -149,6 +150,59 @@ describe("sandbox", { concurrency: 2 }, () => {
       );
     } finally {
       await sandbox.remove();
+    }
+  });
+
+  test("a model's address cannot lead to this computer or the networks around it", async () => {
+    let connections = 0;
+    const server = createServer((socket) => {
+      connections++;
+      socket.destroy();
+    }).listen(0);
+    await once(server, "listening");
+    const { port } = server.address() as AddressInfo;
+    // The last one is where many clouds give out the credentials of their servers.
+    const hosts = `host.docker.internal:${port} 172.17.0.1:${port} 127.0.0.1:8080 169.254.169.254`;
+    try {
+      for (const host of hosts.split(" ")) {
+        const url = `https://${host}/v1`;
+        const open = { ...TESTED_MODELS[0]!, url, host: null };
+        const sandbox = await createDockerSandbox({
+          ...{ allow, signal },
+          model: {
+            ...{ provider: "open", key: "test-key", url, open },
+            ...{ limit: 5_000_000, onUsage: () => {} },
+          },
+        });
+        try {
+          let answer = "";
+          await sandbox.exec(
+            `node -e 'const [url, token, body] = process.argv.slice(1);
+              const headers = { authorization: "Bearer " + token, "content-type": "application/json" };
+              fetch(url + "/chat/completions", { method: "POST", headers, body })
+                .then(async (r) => console.log(await r.text(), r.status))' "$@"`,
+            {
+              args: [
+                sandbox.model.url,
+                sandbox.model.token,
+                JSON.stringify({
+                  ...{ model: open.model, max_tokens: 10 },
+                  messages: [{ role: "user", content: "Hi" }],
+                }),
+              ],
+              onOutput: (text) => (answer += text),
+            },
+          );
+          // Not every Docker knows the first name.
+          if (/ 502\n$/.test(answer)) assert.match(host, /internal/);
+          else assert.match(answer, /the model cannot be used: .* 403\n$/);
+        } finally {
+          await sandbox.remove();
+        }
+      }
+      assert.equal(connections, 0);
+    } finally {
+      server.close();
     }
   });
 

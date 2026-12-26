@@ -1,5 +1,6 @@
 import { createVault, type Vault } from "@buildmoot/db";
-import { providerUrl } from "@buildmoot/shared";
+import { networkOf, providerUrl } from "@buildmoot/shared";
+import type { Network } from "../../../sandbox/addresses.mjs";
 
 export interface Config {
   /** Where people open the app. GitHub sends them back here. */
@@ -17,6 +18,8 @@ export interface Config {
   vault: Vault | null;
   /** Where a provider's API is. */
   urlOf: (provider: string) => string;
+  /** Where open-weight models may be. */
+  network?: Network;
   /** How often open pages hear from the backend. Only tests change it. */
   liveEveryMs?: number;
 }
@@ -33,5 +36,6 @@ export function loadConfig(env = process.env): Config {
     },
     vault: createVault(env.KEY_ENCRYPTION_KEY),
     urlOf: (provider) => providerUrl(provider, env),
+    network: networkOf(env),
   };
 }

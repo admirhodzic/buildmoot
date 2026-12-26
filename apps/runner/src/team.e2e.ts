@@ -64,7 +64,12 @@ async function setup(t: TestContext) {
     await db.saveKey(pool, testVault, actor.id, workspaceId, provider, key);
   await db.setRunLimit(pool, actor.id, workspaceId, 500_000);
   await db.changeProject(pool, actor.id, projectId, {
-    ...{ setupCommand: "", checkCommand: "node --test", autoReview: false },
+    ...{
+      setupCommand: "",
+      checkCommand: "node --test",
+      autoReview: false,
+      instructions: "",
+    },
   });
   const [claude, codex] = await db.listAgents(pool, actor.id, workspaceId);
   const sessionId = randomUUID();

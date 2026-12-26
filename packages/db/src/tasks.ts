@@ -16,7 +16,7 @@ import {
 } from "./events.ts";
 import type { Pool, Transaction } from "./index.ts";
 import { ProjectNotFound } from "./projects.ts";
-import { addRun, KeyMissing, type RunJob } from "./runs.ts";
+import { addRun, AgentUnavailable, KeyMissing, type RunJob } from "./runs.ts";
 
 /** There is no such task in this session. */
 export class TaskNotFound extends Error {}
@@ -89,14 +89,15 @@ async function check(
   const { responsible, agentId, waitsFor } = fields;
   const { rows } = await client.query<{ person: boolean; agent: boolean }>(
     `SELECT EXISTS (SELECT FROM member m WHERE m.workspace_id = s.workspace_id AND person_id = $2) AS person,
-       EXISTS (SELECT FROM agent a WHERE a.workspace_id = s.workspace_id AND a.id = $3) AS agent
+       EXISTS (SELECT FROM agent a WHERE a.workspace_id = s.workspace_id AND a.id = $3 AND a.removed_at IS NULL) AS agent
      FROM session s WHERE s.id = $1`,
     [sessionId, responsible, agentId],
   );
   // Someone who has left stays responsible until people choose another one.
   if (responsible && responsible !== task?.responsible && !rows[0]!.person)
     throw new TaskProblem("This person is not in the workspace any more.");
-  if (agentId && !rows[0]!.agent)
+  // The same goes for an agent that was removed.
+  if (agentId && agentId !== task?.agentId && !rows[0]!.agent)
     throw new TaskProblem("This agent is not in the workspace.");
   const titles = new Map(tasks.map((t) => [t.id, t.title]));
   if (waitsFor.some((id) => !titles.has(id)))
@@ -445,8 +446,9 @@ export async function startWaiting(
         const run = { ...newRun(task, startProjectId, isFree), causedBy };
         await addRun(context, { sessionId, actor }, run);
       } catch (error) {
-        // Both are found out before anything is written.
-        if (error instanceof KeyMissing)
+        // All of these are found out before anything is written.
+        if (error instanceof AgentUnavailable) problem = error.message;
+        else if (error instanceof KeyMissing)
           problem = "The workspace has no key for this agent any more.";
         else if (error instanceof ProjectNotFound)
           problem = "The repository is not connected any more.";
@@ -523,7 +525,8 @@ export async function readPlanning(
   const { rows } = await pool.query<Omit<Planning, "tasks">>(
     `SELECT ${NAME} AS goal, e.actor_id AS responsible,
        (SELECT coalesce(json_agg(json_build_object('id', a.id, 'name', a.name) ORDER BY a.created_at, a.id), '[]')
-        FROM agent a JOIN provider_key k USING (workspace_id, provider) WHERE a.workspace_id = s.workspace_id) AS agents
+        FROM agent a JOIN provider_key k USING (workspace_id, provider) WHERE a.workspace_id = s.workspace_id
+          AND a.removed_at IS NULL AND NOT a.paused AND NOT a.read_only) AS agents
      FROM session s JOIN event e ON e.session_id = s.id AND e.seq = $2 WHERE s.id = $1`,
     [sessionId, requestSeq],
   );

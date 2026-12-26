@@ -17,6 +17,8 @@ FROM base
 ENV NODE_ENV=production HOST=0.0.0.0
 RUN npm ci --ignore-scripts --omit=dev && npm cache clean --force
 COPY packages packages
+# The backend checks the addresses of models as the sandbox's proxy does.
+COPY sandbox/addresses.mjs sandbox/
 COPY apps/server apps/server
 COPY apps/runner apps/runner
 COPY --from=web /app/apps/web/dist apps/web/dist

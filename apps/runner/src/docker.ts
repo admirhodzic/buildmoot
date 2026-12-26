@@ -10,7 +10,7 @@ import {
   type SandboxProcess,
 } from "./sandbox.ts";
 
-const IMAGE = "buildmoot-sandbox";
+const IMAGE = process.env.SANDBOX_IMAGE || "buildmoot-sandbox";
 const LABEL = "buildmoot.expires";
 /** Gives a script exactly as many bytes as its input has. */
 const READ = `size=$1 script=$2; shift 2; head -c "$size" | sh -c "$script" sh "$@"`;

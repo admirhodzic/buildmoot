@@ -21,17 +21,23 @@ interface ComposerProps {
   address: { run: Run } | null;
 }
 
+/** An agent can have had another name when the run began. */
+const isWorkOf = (run: Run, agent: Agent) =>
+  run.agentId
+    ? run.agentId === agent.id
+    : run.agent.toLowerCase() === agent.name.toLowerCase();
+
 /** Where people write to each other and to agents. */
 export function Composer({ active: all, address }: ComposerProps) {
   const session = useSession();
   const { details, list, projects, project, missingFor } = session;
   const { tasks } = list;
   const [text, setText] = useState("");
+  const agents = details.agents.filter((a) => !a.isPaused);
   const mentioned = mentionedAgents(text, details.agents);
   const agent = mentioned[0];
   const its = all.filter(
-    (run) =>
-      !run.reviews && run.agent.toLowerCase() === agent?.name.toLowerCase(),
+    (run) => !run.reviews && agent && isWorkOf(run, agent),
   );
   // Once a recipient is shown it stays, so that a run that ends or begins while someone writes does
   // not send their words elsewhere.
@@ -106,10 +112,8 @@ export function Composer({ active: all, address }: ComposerProps) {
   };
   useEffect(() => {
     if (!address) return;
-    const { agent: name, runId } = address.run;
-    const its = details.agents.find(
-      (a) => a.name.toLowerCase() === name.toLowerCase(),
-    );
+    const { runId } = address.run;
+    const its = details.agents.find((a) => isWorkOf(address.run, a));
     if (!its) return;
     if (!mentioned.some((a) => a.id === its.id)) mention(its.name);
     setPicked({ agentId: its.id, to: runId });
@@ -128,7 +132,14 @@ export function Composer({ active: all, address }: ComposerProps) {
       <textarea
         ref={box}
         aria-label="Message"
-        placeholder={`Write to people, or mention ${details.agents.map(({ name }) => `@${name}`).join(" or ")} to give a task`}
+        placeholder={
+          agents.length
+            ? `Write to people, or mention ${agents
+                .slice(0, 3)
+                .map(({ name }) => `@${name}`)
+                .join(" or ")} to give a task`
+            : "Write to people"
+        }
         value={text}
         onChange={(e) => setText(e.target.value)}
         onPaste={pasteInto(attached)}
@@ -148,7 +159,7 @@ export function Composer({ active: all, address }: ComposerProps) {
       <div className="writer-bar">
         <FilePicker label="Attach files" look="ghost" onFiles={attached.add} />
         {!agent &&
-          details.agents.map(({ id, name }) => (
+          agents.map(({ id, name }) => (
             <button
               key={id}
               type="button"

@@ -468,7 +468,12 @@ test("a runner and backend that crash in the middle of a merge neither lose nor 
   const { pool, actor, sessionId, projectId } = s;
   const by = () => ({ sessionId, key: randomUUID(), actor });
   await db.changeProject(pool, actor.id, projectId, {
-    ...{ setupCommand: "", checkCommand: "sleep 6; ls", autoReview: false },
+    ...{
+      setupCommand: "",
+      checkCommand: "sleep 6; ls",
+      autoReview: false,
+      instructions: "",
+    },
   });
   // Finished work of two tasks, as if agents had done it.
   await pool.query(
@@ -646,7 +651,11 @@ describe("Claude and Codex together", both, () => {
     const agents = await db.listAgents(pool, actor.id, s.workspaceId);
     const settings = { setupCommand: "", checkCommand: "node --test" };
     const change = (autoReview: boolean) =>
-      db.changeProject(pool, actor.id, projectId, { ...settings, autoReview });
+      db.changeProject(pool, actor.id, projectId, {
+        ...settings,
+        instructions: "",
+        autoReview,
+      });
     await change(false);
     const add = async (
       ...[title, agent, description, file, waitsFor]: [

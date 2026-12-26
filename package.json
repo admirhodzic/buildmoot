@@ -31,6 +31,7 @@
     "test": "node --experimental-strip-types --test \"scripts/*.test.mjs\" \"packages/*/src/*.test.ts\" \"apps/*/src/*.test.ts\"",
     "test:claude": "node --env-file-if-exists=.env --experimental-strip-types --test apps/runner/src/claude.e2e.ts",
     "test:codex": "node --env-file-if-exists=.env --experimental-strip-types --test apps/runner/src/codex.e2e.ts",
+    "test:opencode": "node --env-file-if-exists=.env --experimental-strip-types --test apps/runner/src/opencode.e2e.ts",
     "test:stage": "node --env-file-if-exists=.env --experimental-strip-types --test apps/runner/src/stage.e2e.ts",
     "test:team": "node --env-file-if-exists=.env --experimental-strip-types --test apps/runner/src/team.e2e.ts",
     "test:sandbox": "node --experimental-strip-types --test apps/runner/src/sandbox.e2e.ts apps/runner/src/merge.e2e.ts"

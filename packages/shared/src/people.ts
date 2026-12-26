@@ -39,6 +39,8 @@ export interface SessionDetails extends Pick<
   members: string[];
   /** The agents of the workspace, oldest first. */
   agents: Agent[];
+  /** The names of those that were removed, by their id. */
+  formerAgents: Record<string, string>;
   /** The repository of the newest run, unless it was disconnected. */
   projectId: string | null;
   /** Whether its newest run had no repository, or people chose that when they began it. */

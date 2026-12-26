@@ -26,6 +26,7 @@ import {
 import {
   aKeyOf,
   dollars,
+  isOpen,
   providerName,
   readPlan,
   readReview,
@@ -34,6 +35,7 @@ import {
   type Plan,
   type RunResult,
 } from "@buildmoot/shared";
+import type { Network } from "../../../sandbox/addresses.mjs";
 import { AgentError } from "./acp.ts";
 import type { AgentAdapter, AgentEvent } from "./agent.ts";
 import type { AgentKind } from "./agents.ts";
@@ -75,6 +77,8 @@ export interface RunContext extends CheckoutContext {
   vault: Vault | null;
   /** Where a provider's API is. */
   urlOf: (provider: string) => string;
+  /** Where open-weight models may be. */
+  network?: Network;
   /** The programs that can do an agent's work. */
   kinds: Record<string, AgentKind>;
   /** How long an agent gets to stop by itself. */
@@ -112,7 +116,9 @@ export async function runAgent(
   context: RunContext,
 ): Promise<void> {
   const { pool, runnerId, app, allow, minutes, stop } = context;
-  const { name, provider } = job.agent;
+  const { name, provider, endpoint } = job.agent;
+  /** Whose key it is, for people. */
+  const service = endpoint?.name ?? providerName(provider);
   const timeUp = AbortSignal.timeout(minutes * 60_000);
   const over = new AbortController(); // ends everything at once
   const signal = AbortSignal.any([stop, timeUp, over.signal]);
@@ -123,8 +129,8 @@ export async function runAgent(
   let lost = false; // the run is no longer this runner's
   let agent: AgentAdapter | undefined;
   let sandbox: Sandbox | undefined;
-  /** The agent only looks at the code and writes a file about it. */
-  const isReader = job.isPlan || job.reviews !== null;
+  /** The agent only looks at the code. Nothing that it changes is saved. */
+  const isReader = job.isPlan || job.reviews !== null || job.agent.isReadOnly;
   const cwd = job.withoutRepository ? FILES : REPOSITORY;
   let opened: Opened | undefined; // stays empty without a repository
   const given: Given = new Map();
@@ -301,12 +307,24 @@ export async function runAgent(
       );
     const kind = context.kinds[job.agent.kind];
     if (!kind) throw new Problem(`This server cannot run ${name} yet.`);
+    if (isOpen(provider) && !endpoint)
+      throw new Problem(
+        `The model that ${name} used for this was removed. Ask again, and ${name} uses its new one.`,
+      );
+    const model = job.agent.model ?? endpoint?.model ?? kind.model;
+    if (!model) throw new Problem(`${name} has no model.`);
     const key = await readKey();
     sandboxSince = performance.now();
     sandbox = await context.createSandbox({
       allow,
       model: {
-        ...{ provider, key, url: context.urlOf(provider) },
+        key,
+        ...(endpoint
+          ? {
+              ...{ provider: "open", url: endpoint.url, open: endpoint },
+              network: context.network,
+            }
+          : { provider, url: context.urlOf(provider) }),
         ...{ limit: job.limit, onUsage },
       },
       signal,
@@ -326,8 +344,7 @@ export async function runAgent(
       },
     });
     agent = kind.start(sandbox, {
-      cwd,
-      model: job.agent.model ?? kind.model,
+      ...{ cwd, model, endpoint },
       rules: rulesFor(job),
     });
     if (stopped) agent.interrupt();
@@ -471,13 +488,13 @@ export async function runAgent(
   const readKey = async () => {
     if (!context.vault)
       throw new Problem(
-        `This server cannot open the workspace's ${providerName(provider)} key, because KEY_ENCRYPTION_KEY is not set.`,
+        `This server cannot open the workspace's ${service} key, because KEY_ENCRYPTION_KEY is not set.`,
       );
     const key = await openKey(pool, context.vault, job.id).catch(
       (error: unknown) => {
         reportError("runner", error, { run: job.id });
         throw new Problem(
-          `This server can no longer open the workspace's ${providerName(provider)} key. An owner needs to add it again.`,
+          `This server can no longer open the workspace's ${service} key. An owner needs to add it again.`,
         );
       },
     );
@@ -557,7 +574,7 @@ export async function runAgent(
     if (error instanceof RepositoryUnavailable)
       return "Buildmoot can no longer read this repository. Check its access on GitHub.";
     if (error instanceof AgentError && /authentication/i.test(error.message))
-      return `${providerName(provider)} did not accept this workspace's API key. An owner can replace it, and then you can retry.`;
+      return `${service} did not accept this workspace's API key. An owner can replace it, and then you can retry.`;
     if (error instanceof AgentError)
       return `${name} could not go on: ${error.message.slice(0, 500)}`;
     if (!stopped && !lost) reportError("runner", error, { run: job.id });

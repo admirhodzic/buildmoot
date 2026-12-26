@@ -17,7 +17,11 @@ import { setTimeout as sleep } from "node:timers/promises";
 import { test, type TestContext } from "node:test";
 import { fileURLToPath } from "node:url";
 import * as db from "@buildmoot/db";
-import type { SessionEvent } from "@buildmoot/shared";
+import {
+  openProvider,
+  TESTED_MODELS,
+  type SessionEvent,
+} from "@buildmoot/shared";
 import type { AgentAdapter, AgentEvent } from "./agent.ts";
 import type { AgentKind } from "./agents.ts";
 import { createAcpAdapter } from "./acp.ts";
@@ -37,7 +41,7 @@ import {
 import { startClaude } from "./claude.ts";
 import { processOf } from "./docker.ts";
 import { runAgent, type RunContext } from "./run.ts";
-import type { Usage } from "./sandbox.ts";
+import type { SandboxOptions, Usage } from "./sandbox.ts";
 
 const here = (file: string) => fileURLToPath(new URL(file, import.meta.url));
 
@@ -86,6 +90,7 @@ async function setup(t: TestContext) {
     removed: 0,
     key: "",
     provider: "",
+    model: undefined as SandboxOptions["model"],
     limit: 0,
     /** What the proxy says while the agent works, and when the sandbox is removed. */
     spends: [] as Usage[],
@@ -131,7 +136,7 @@ async function setup(t: TestContext) {
       createSandbox: async ({ signal, model }) => ({
         ...(Object.assign(state, {
           ...{ key: model!.key, provider: model!.provider },
-          limit: model!.limit,
+          ...{ limit: model!.limit, model },
         }),
         { name: "test" }),
         model: { url: "", token: "" },
@@ -765,6 +770,58 @@ test("a second agent needs only its own adapter, name and key", async (t) => {
   assert.equal(again.job.agent.id, agentId);
   const last = (await events()).filter((e) => e.seq > again.job.requestSeq);
   assert.equal(JSON.parse(written(last)).model, "usual");
+});
+
+test("an open-weight model gets its address, its key and every instruction", async (t) => {
+  const s = await setup(t);
+  const { pool, projectId, workspaceId, request, run, state, events } = s;
+  const owner = request().actor.id;
+  const glm = TESTED_MODELS[0]!;
+  const add = (key: string) =>
+    db.createModel(pool, testVault, owner, workspaceId, glm, key);
+  const [first, second] = [await add("glm-key"), await add("other-key")];
+  const settings = {
+    ...{ name: "GLM", provider: openProvider(first), model: null },
+    ...{ instructions: "Be brief.", limit: 1000 },
+    ...{ isReadOnly: true, isPaused: false },
+  };
+  const agentId = await db.createAgent(pool, owner, workspaceId, settings);
+  await db.changeProject(pool, owner, projectId, {
+    ...{ setupCommand: "", checkCommand: "", autoReview: false },
+    instructions: "Use tabs.",
+  });
+  const kinds = { opencode: scripted };
+  const network = { blocked: ["1.1.1.1"] };
+  const options = { kinds, network };
+  const { over } = await run([], options, undefined, agentId);
+  await over;
+  assert.equal((await s.result()).status, "done");
+  const { provider, key, url, limit, open } = state.model!;
+  assert.deepEqual(
+    [provider, key, url, limit],
+    ["open", "glm-key", glm.url, 1000],
+  );
+  assert.deepEqual(open, { id: first, ...glm });
+  assert.deepEqual(state.model!.network, network);
+  const { model, rules } = JSON.parse(written(await events()));
+  assert.equal(model, glm.model);
+  assert.match(rules, /You only read in this workspace/);
+  assert.match(rules, /Use tabs\..*Be brief\.$/s);
+  assert.ok(!rules.includes("Do not commit"));
+  assert.ok(!state.scripts.some((x) => x.includes("base64"))); // saves nothing
+
+  // The agent got another model while this waited, and the old one is gone.
+  const { over: late } = await run([], {
+    ...options,
+    async start() {
+      await db.startRun(pool, request(), projectId, "Do it", agentId);
+      const provider = openProvider(second);
+      await db.changeAgent(pool, owner, agentId, { ...settings, provider });
+      await db.removeModel(pool, owner, first);
+    },
+  });
+  await late;
+  assert.match((await s.result()).problem!, /model that GLM used .* removed/);
 });
 
 test("an agent's commands are ended when it is interrupted, and before its work is saved", async (t) => {

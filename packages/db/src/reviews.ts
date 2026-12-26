@@ -11,8 +11,9 @@ import { addRun, RunNotFound } from "./runs.ts";
 import { TaskProblem } from "./tasks.ts";
 
 /**
- * Asks an agent to look at finished work. One with another provider's model does it if the workspace
- * has a key for that. Otherwise the same agent does, in a new run that knows nothing of the first.
+ * Asks an agent to look at finished work. One that only reads is there for this, so it comes first.
+ * Then one with another provider's model does it, if the workspace has a key for that. Otherwise the
+ * same agent does, in a new run that knows nothing of the first.
  */
 export async function addReview(
   context: CommandContext,
@@ -23,8 +24,8 @@ export async function addReview(
 ): Promise<{ runId: string }> {
   const { rows } = await context.client.query<{ id: string }>(
     `SELECT a.id FROM agent a JOIN provider_key k USING (workspace_id, provider)
-     JOIN session s USING (workspace_id) WHERE s.id = $1
-     ORDER BY a.provider = $2, a.id <> $3, a.created_at, a.id LIMIT 1`,
+     JOIN session s USING (workspace_id) WHERE s.id = $1 AND a.removed_at IS NULL AND NOT a.paused
+     ORDER BY NOT a.read_only, a.provider = $2, a.id <> $3, a.created_at, a.id LIMIT 1`,
     [request.sessionId, provider, doneBy],
   );
   return addRun(context, request, {

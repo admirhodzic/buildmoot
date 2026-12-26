@@ -7,7 +7,13 @@ export type View =
   | { name: "task"; id: string }
   /** One file, or what one version of it changed. */
   | { name: "file"; id: string; version?: number };
-export const SETTINGS = ["repositories", "agents", "people", "system"] as const;
+export const SETTINGS = [
+  "repositories",
+  "agents",
+  "models",
+  "people",
+  "system",
+] as const;
 export type SettingsPart = (typeof SETTINGS)[number];
 export type Route =
   | { page: "home" }

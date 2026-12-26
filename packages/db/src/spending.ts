@@ -1,6 +1,6 @@
 import { createCipheriv, createDecipheriv, randomBytes } from "node:crypto";
 import type { Spending } from "@buildmoot/shared";
-import type { Pool } from "./index.ts";
+import type { Pool, Transaction } from "./index.ts";
 import { ProjectNotFound } from "./projects.ts";
 
 const VERSION = 1;
@@ -75,7 +75,7 @@ export async function readSpending(
 
 /** Stores a workspace's key for a provider, in place of the one it had. Only for owners. */
 export async function saveKey(
-  pool: Pool,
+  pool: Pool | Transaction,
   vault: Vault,
   personId: string,
   workspaceId: string,

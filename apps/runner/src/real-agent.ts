@@ -8,6 +8,7 @@ import { createInterface } from "node:readline";
 import { setTimeout as sleep } from "node:timers/promises";
 import { after, before, describe, test } from "node:test";
 import * as db from "@buildmoot/db";
+import { dollars, openProvider, type ModelSettings } from "@buildmoot/shared";
 import {
   addMember,
   addProject,
@@ -33,6 +34,10 @@ export interface RealAgent extends AgentKind {
   provider: string;
   url: string;
   key: string | undefined;
+  /** For an open-weight model. The agent is added with it, and `provider` and `url` do not count. */
+  endpoint?: ModelSettings;
+  /** Millionths of a dollar that are too few for a longer task. Cheap models need a lower one. */
+  lowLimit?: number;
   /**
    * What the agent itself makes of its cost, in millionths of a dollar, and how far ours may be off.
    * `updates` is everything that it sent.
@@ -47,7 +52,7 @@ export interface RealAgent extends AgentKind {
 }
 
 export async function testAgent(real: RealAgent): Promise<void> {
-  const { name, key } = real;
+  const { name, key, endpoint, lowLimit = 10_000 } = real;
   assert.ok(key, `Set ${real.provider.toUpperCase()}_API_KEY`);
   const fake = createFakeGitHub("http://localhost:5173/auth/github/callback");
   const { pool, drop } = await createTestDatabase();
@@ -86,14 +91,16 @@ export async function testAgent(real: RealAgent): Promise<void> {
         fullName: "ana/private-app",
         defaultBranch: "main",
       });
-      await db.saveKey(
-        pool,
-        testVault,
-        actor.id,
-        workspaceId,
-        real.provider,
-        own!,
-      );
+      const about = [pool, testVault, actor.id, workspaceId] as const;
+      if (endpoint) {
+        const provider = openProvider(
+          await db.createModel(...about, endpoint, own!),
+        );
+        await db.createAgent(pool, actor.id, workspaceId, {
+          ...{ name, provider, model: null, instructions: "", limit: null },
+          ...{ isReadOnly: false, isPaused: false },
+        });
+      } else await db.saveKey(...about, real.provider, own!);
       await db.setRunLimit(pool, actor.id, workspaceId, limit);
       const sessionId = randomUUID();
       const request = () => ({ sessionId, key: randomUUID(), actor });
@@ -209,22 +216,24 @@ export async function testAgent(real: RealAgent): Promise<void> {
       // The agent also works out what it spent. Both counts are made in different ways.
       const counted = end.payload.cost!;
       console.log({ counted, claim, seconds: end.payload.sandboxSeconds });
-      assert.ok(counted > 1000);
+      assert.ok(counted > lowLimit / 100);
       assert.ok(Math.abs(counted - claim.cost) <= claim.tolerance);
     });
 
     test("a run with a very low limit stops by itself and explains why", async () => {
       const { job, events } = await start(
-        "Create one file for each of the numbers 1 to 20, one at a time, each with its own command.",
-        { limit: 10_000 },
+        "Create one file for each of the numbers 1 to 40, one at a time, each with its own command.",
+        { limit: lowLimit },
       );
       await runAgent(job, context);
       const all = await events();
       const end = all.at(-1)!;
       assert.ok(end.type === "run.finished" && end.payload.status === "failed");
-      assert.match(end.payload.problem!, /reached its \$0\.01 spending limit/);
-      console.log({ limit: 0.01, cost: end.payload.cost! / 1e6 });
-      assert.ok(end.payload.cost! >= 10_000 && end.payload.cost! < 100_000);
+      const said = `reached its ${dollars(lowLimit)} spending limit`;
+      assert.ok(end.payload.problem!.includes(said), end.payload.problem!);
+      const { cost } = end.payload;
+      console.log({ limit: lowLimit / 1e6, cost: cost! / 1e6 });
+      assert.ok(cost! >= lowLimit && cost! < lowLimit * 10);
       const began = all.find((e) => e.type === "run.started")!;
       const ms = Date.parse(end.createdAt) - Date.parse(began.createdAt);
       assert.ok(ms < 60_000, `took ${ms} ms`); // without starting the sandbox
@@ -383,6 +392,9 @@ export async function testAgent(real: RealAgent): Promise<void> {
       // The answer is a new run, which knows what this is about.
       const next = await again("Do it the way the other person wants.");
       await runAgent(next, context);
+      const end = (await events()).at(-1)!;
+      assert.ok(end.type === "run.finished");
+      console.log({ next: await answerOf(events), end: end.payload });
       assert.equal(await fileOf("colour.txt", next), "green");
     });
 

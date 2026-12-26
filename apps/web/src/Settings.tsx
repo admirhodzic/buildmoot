@@ -6,6 +6,7 @@ import {
   settingsPath,
   type SettingsPart,
 } from "./navigation.ts";
+import { Agents } from "./Agents.tsx";
 import { People } from "./People.tsx";
 import { Projects } from "./Projects.tsx";
 import { SpendingSettings } from "./Spending.tsx";
@@ -14,7 +15,8 @@ import { PageHeader } from "./ui.tsx";
 
 const NAMES: Record<SettingsPart, string> = {
   repositories: "Repositories",
-  agents: "Agents and spending",
+  agents: "Agents",
+  models: "Models and spending",
   people: "People",
   system: "System",
 };
@@ -66,6 +68,15 @@ export function Settings({ workspace, part, choosing }: SettingsProps) {
           </>
         )}
         {part === "agents" && (
+          <>
+            <p className="help">
+              Who people can give work to. Several can use the same model with
+              different instructions, such as a careful and a cheap one.
+            </p>
+            <Agents workspace={workspace} />
+          </>
+        )}
+        {part === "models" && (
           <>
             <p className="help">
               Agents use your own provider accounts. With keys of two providers,

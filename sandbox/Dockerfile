@@ -25,8 +25,16 @@ RUN npm install --global --no-fund --no-audit \
 ENV CODEX_PATH=/usr/local/bin/codex NO_BROWSER=1
 RUN codex --version
 
-COPY proxy.mjs spending.mjs /
+# OpenCode (MIT) runs open-weight models. Its usual package brings four copies of a large program, so
+# only the one that works on every x64 processor is installed. Its settings are written for each run.
+RUN npm install --global --no-fund --no-audit @opencode/cli-linux-x64-baseline@2.6.7 \
+  && ln -s /usr/local/lib/node_modules/@opencode/cli-linux-x64-baseline/bin/opencode /usr/local/bin/opencode \
+  && opencode --version \
+  && mkdir /etc/opencode && chown node:node /etc/opencode
+
+COPY proxy.mjs spending.mjs addresses.mjs /
 COPY providers /providers/
+COPY opencode /opt/buildmoot-opencode/
 RUN mkdir /work && chown node:node /work
 USER node
 WORKDIR /work

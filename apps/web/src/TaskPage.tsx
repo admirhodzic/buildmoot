@@ -419,7 +419,12 @@ function TaskText({ task }: { task: Task }) {
         </div>
         <div>
           <dt>{LABELS.agentId}</dt>
-          <dd>{agent?.name ?? "Not chosen"}</dd>
+          <dd>
+            {agent?.name ??
+              (task.agentId
+                ? `${nameOf(task.agentId)} (removed)`
+                : "Not chosen")}
+          </dd>
         </div>
         {waitsFor.length > 0 && (
           <div>

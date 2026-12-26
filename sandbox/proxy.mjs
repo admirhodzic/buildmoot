@@ -13,6 +13,7 @@ import http from "node:http";
 import https from "node:https";
 import net from "node:net";
 import { createInterface } from "node:readline";
+import { guard, NotPublic } from "./addresses.mjs";
 import { createBudget } from "./spending.mjs";
 
 const MAX_BODY = 32 * 1024 * 1024;
@@ -30,7 +31,9 @@ const underWay = new Set(); // ways to count the requests that have no answer ye
 async function start({ allow = [], model = null, port = 8080 }) {
   const allowed = new Set(allow.map((host) => host.toLowerCase()));
   const budget = createBudget(model?.limit ?? 0, log);
-  const provider = model && (await import(`./providers/${model.provider}.mjs`));
+  const file = model && (await import(`./providers/${model.provider}.mjs`));
+  /** What differs from model to model is in the settings. */
+  const provider = file?.create?.(model) ?? file;
 
   const server = http.createServer(async (request, response) => {
     const refuse = (status, message) => {
@@ -103,9 +106,17 @@ async function start({ allow = [], model = null, port = 8080 }) {
       };
       underWay.add(finish);
     }
-    const url = new URL(pathname + search, model.url);
+    const url = new URL(model.url.replace(/\/$/, "") + pathname + search);
     const send = url.protocol === "https:" ? https.request : http.request;
-    const upstream = send(url, { method: "POST", headers }, (answer) => {
+    const options = { method: "POST", headers };
+    try {
+      // Owners enter the addresses of open-weight models. The others are Buildmoot's own choice.
+      if (model.open) Object.assign(options, guard(url.href, model.network));
+    } catch (error) {
+      finish(false);
+      return refuse(403, `the model cannot be used: ${error.message}`);
+    }
+    const upstream = send(url, options, (answer) => {
       log({ model: pathname, status: answer.statusCode });
       if (usage && answer.statusCode === 200) {
         const type = answer.headers["content-type"] ?? "";
@@ -120,8 +131,10 @@ async function start({ allow = [], model = null, port = 8080 }) {
       response.writeHead(answer.statusCode, answer.headers);
       answer.on("error", () => response.destroy()).pipe(response);
     });
-    upstream.on("error", () => {
+    upstream.on("error", (error) => {
       finish(false);
+      if (error instanceof NotPublic)
+        return refuse(403, `the model cannot be used: ${error.message}`);
       refuse(502, `${provider.name} cannot be reached`);
     });
     response.on("close", () => {

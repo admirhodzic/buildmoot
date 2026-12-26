@@ -62,7 +62,12 @@ async function setup(t: TestContext, settings: Partial<ProjectSettings> = {}) {
     ...{ githubId: FAKE_REPOSITORIES[0]!.id, installationId: INSTALLATION },
     ...{ fullName: "ana/private-app", defaultBranch: "main" },
   });
-  const plain = { setupCommand: "", checkCommand: "", autoReview: false };
+  const plain = {
+    setupCommand: "",
+    checkCommand: "",
+    autoReview: false,
+    instructions: "",
+  };
   const change = (news: Partial<ProjectSettings>) =>
     db.changeProject(pool, actor.id, projectId, { ...plain, ...news });
   await change(settings);
