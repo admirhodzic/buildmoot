@@ -45,7 +45,7 @@ A workspace owner connects repositories under **Settings**. **Choose what Buildm
 
 Every workspace starts with two agents, Claude and Codex. Mention `@Claude` or `@Codex` to choose who does a task. Several can work in a session at the same time, each on its own task. There is no page yet to add or change agents.
 
-Each workspace uses its own keys, one for each provider. Claude needs an [Anthropic API key](https://platform.claude.com/settings/keys). Codex needs an [OpenAI API key](https://platform.openai.com/api-keys). One of the two is enough to start. An owner adds keys under **Settings**, and then anyone in the workspace can describe a feature, a document or a single task under **New session**. **Just chat** opens a session for people to talk in, without a repository or an agent; mention an agent there when you want one. Each session has its own page and address.
+Each workspace uses its own keys, one for each provider. Claude needs an [Anthropic API key](https://platform.claude.com/settings/keys). Codex needs an [OpenAI API key](https://platform.openai.com/api-keys). One of the two is enough to start. An owner adds keys under **Settings**, and then anyone in the workspace can describe a feature, a document or a single task under **New session**. Next to **Start**, choose what happens first: an agent gets the work, you plan the tasks, or you just chat. **Just chat** opens a session for people to talk in, without a repository or an agent; mention an agent there when you want one. Each session has its own page and address.
 
 The server first needs a secret to encrypt these keys with. `npm run create-encryption-key` adds one to `.env` as `KEY_ENCRYPTION_KEY`; restart `npm run dev` afterwards. Keep a copy of it apart from database backups. Without it the stored keys cannot be opened, and owners have to add them again.
 
@@ -110,7 +110,7 @@ The session's **Code** view shows everything that has been merged into the sessi
 
 ## Tasks
 
-A session's **Tasks** view lists the steps of its feature. A task has a title, a description, checks for "done", one responsible person, an agent, the tasks it waits for and the files it is expected to touch. **Plan tasks first** starts a session without an agent.
+A session's **Tasks** view lists the steps of its feature. A task has a title, a description, checks for "done", one responsible person, an agent, the tasks it waits for and the files it is expected to touch. To start with this view, choose **Plan tasks first** under **New session**.
 
 - **Everyone sees changes at once.** They are part of the session's log, like messages.
 - **Nobody overwrites anyone silently.** People edit one task at a time. If someone else saves the same task meanwhile, fields that you did not touch are updated in your form, and for the others you choose between their text and yours. The server refuses to save over a change that you have not seen, and it does the same for the order of the list.

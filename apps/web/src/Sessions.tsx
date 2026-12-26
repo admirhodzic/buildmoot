@@ -18,7 +18,7 @@ import {
 } from "./Files.tsx";
 import { Icon } from "./icons.tsx";
 import { follow, go, sessionPath, settingsPath } from "./navigation.ts";
-import { Action, ago, nameOfSession, PageHeader, Pill, plural } from "./ui.tsx";
+import { ago, nameOfSession, PageHeader, Pill, plural } from "./ui.tsx";
 
 interface SessionsProps {
   workspace: Workspace;
@@ -172,6 +172,10 @@ export const ProjectChoice = ({
   </select>
 );
 
+/** The ways to start without giving an agent work. Any other choice is the ID of an agent. */
+const PLAN = "plan";
+const CHAT = "chat";
+
 interface NewSessionProps {
   workspace: Workspace;
   /** Only a "run" gives an agent work at once. A "chat" can do without a task and a repository. */
@@ -187,17 +191,19 @@ interface NewSessionProps {
 
 function NewSession({ workspace, onStart }: NewSessionProps) {
   const { projects, missingFor, load, ...needs } = useProjects(workspace.id);
-  const [agents, setAgents] = useState<Agent[]>([]);
-  const [agentId, setAgentId] = useState("");
+  /** Null until they are known. */
+  const [agents, setAgents] = useState<Agent[] | null>(null);
+  const [picked, setPicked] = useState("");
   useEffect(() => {
     const path = `/api/workspaces/${workspace.id}/agents`;
-    api<Agent[]>("GET", path).then(setAgents, () => {});
+    api<Agent[]>("GET", path).then(setAgents, () => setAgents([]));
   }, [workspace.id]);
-  const agent =
-    agents.find((a) => a.id === agentId) ??
-    agents.find((a) => !missingFor(a)) ?? // one that can start right away
-    agents[0];
+  // Without a choice, an agent that can start right away gets the work.
+  const way =
+    picked || (agents && (agents.find((a) => !missingFor(a))?.id ?? PLAN));
+  const agent = agents?.find((a) => a.id === way);
   const missing = agent && missingFor(agent);
+  const isChat = way === CHAT;
   const [projectId, setProjectId] = useState<string | null>();
   const attached = useAttachments();
   const box = useRef<HTMLTextAreaElement>(null);
@@ -211,16 +217,28 @@ function NewSession({ workspace, onStart }: NewSessionProps) {
       : (projects.find((p) => p.id === projectId) ??
         projects[0] ??
         (needs.isLoaded ? null : undefined));
-  const canPlan = !busy && task.trim() !== "";
-  const begin = (how: "run" | "plan" | "chat") => {
+  const canStart =
+    !busy &&
+    way !== null &&
+    (isChat || task.trim() !== "") &&
+    (!agent || (chosen !== undefined && !missing));
+  const start = () => {
     setBusy(true);
     setProblem("");
-    // A chat gets only a repository that somebody really chose, not the one that is shown at first.
-    const its = how === "chat" ? projectId : chosen && chosen.id;
+    const how = agent ? "run" : isChat ? "chat" : "plan";
+    // A chat shows no repository, so it gets none. People choose one when they mention an agent.
+    const its = isChat ? undefined : chosen && chosen.id;
     return onStart(task, how, its, agent?.id, attached)
       .catch((error) => setProblem(messageOf(error)))
       .finally(() => setBusy(false));
   };
+  const hint = agent
+    ? chosen
+      ? `${agent.name} starts right away in ${chosen.fullName}.`
+      : `${agent.name} starts right away, and writes documents and other files that you can read, edit and download here.`
+    : isChat
+      ? "Opens a conversation. Agents stay out of it until someone mentions them."
+      : "Opens the task list, where an agent can draft the tasks or you add them yourself. No work starts before you say so.";
   return (
     <>
       {(needs.needsRepository || needs.needsKey) && (
@@ -235,19 +253,30 @@ function NewSession({ workspace, onStart }: NewSessionProps) {
         onFocus={load} // someone else may have changed something
         onSubmit={(e) => {
           e.preventDefault();
-          if (canPlan) void begin("plan");
+          if (canStart) void start();
         }}
       >
         <textarea
           ref={box}
           aria-label="What do you want to make?"
-          placeholder="What do you want to make? Describe a feature, a document, or a single task."
+          aria-describedby="new-session-help"
+          placeholder={
+            isChat
+              ? "What do you want to talk about? You can leave this empty."
+              : "What do you want to make? Describe a feature, a document, or a single task."
+          }
           value={task}
           onChange={(e) => setTask(e.target.value)}
           onPaste={pasteInto(attached)}
+          onKeyDown={(e) => {
+            // Enter alone begins a new line, because descriptions are often long.
+            if (e.key !== "Enter" || !(e.ctrlKey || e.metaKey)) return;
+            e.preventDefault();
+            if (canStart) void start();
+          }}
           rows={4}
           maxLength={20_000}
-          required
+          required={!isChat}
         />
         <PickedFiles {...attached} />
         <div className="writer-bar">
@@ -256,54 +285,47 @@ function NewSession({ workspace, onStart }: NewSessionProps) {
             look="ghost"
             onFiles={attached.add}
           />
-          {projects.length > 0 && (
+          {projects.length > 0 && !isChat && (
             <ProjectChoice
               projects={projects}
               value={chosen && chosen.id}
               onChange={setProjectId}
             />
           )}
-          {agents.length > 1 && (
+          {way !== null && (
             <select
-              aria-label="Agent"
-              value={agent?.id}
-              onChange={(e) => setAgentId(e.target.value)}
+              aria-label="How to start"
+              value={way}
+              onChange={(e) => setPicked(e.target.value)}
             >
-              {agents.map((a) => (
+              {agents?.map((a) => (
                 <option key={a.id} value={a.id}>
-                  {a.name}
+                  Give to {a.name}
                 </option>
               ))}
+              <option value={PLAN}>Plan tasks first</option>
+              <option value={CHAT}>Just chat</option>
             </select>
           )}
-          <span className="space" />
-          <Action look="ghost" disabled={busy} onClick={() => begin("chat")}>
-            Just chat
-          </Action>
-          <Action
-            disabled={
-              !canPlan || chosen === undefined || !agent || Boolean(missing)
-            }
-            onClick={() => begin("run")}
+          <button
+            className="button primary"
+            disabled={!canStart}
+            title="Ctrl+Enter or ⌘+Enter"
           >
-            Give to {agent?.name ?? "an agent"} now
-          </Action>
-          <button className="button primary" disabled={!canPlan}>
-            Plan tasks first
+            {busy ? "Starting…" : "Start"}
           </button>
         </div>
       </form>
-      <p className="help">
-        A chat needs no description. Agents stay out of it until someone
-        mentions them. Without a repository, they write documents and other
-        files that you can read, edit and download here.
+      <p id="new-session-help" role="status" className="help">
+        {missing ? (
+          <>
+            {missing}{" "}
+            <a {...follow(settingsPath("agents"))}>Add it in Settings</a>
+          </>
+        ) : (
+          way !== null && hint
+        )}
       </p>
-      {missing && !needs.needsKey && (
-        <p className="help">
-          {missing}{" "}
-          <a {...follow(settingsPath("agents"))}>Add it in Settings</a>
-        </p>
-      )}
       {problem && <p role="alert">{problem}</p>}
     </>
   );
