@@ -1,4 +1,5 @@
-// The sandbox's only way out. It runs in a container of its own, where the agent cannot change it.
+// The sandbox's only way out. It runs where the agent cannot change it: in a container of its own, or
+// beside the runner when a hosted provider has the sandbox.
 //
 // 1. It opens encrypted connections to the approved hosts, on port 443.
 // 2. It passes model requests to one provider, replacing the run's token with the workspace's key.
@@ -28,7 +29,7 @@ lines.on("close", () => {
 });
 const underWay = new Set(); // ways to count the requests that have no answer yet
 
-async function start({ allow = [], model = null, port = 8080 }) {
+async function start({ allow = [], model = null, port = 8080, host }) {
   const allowed = new Set(allow.map((host) => host.toLowerCase()));
   const budget = createBudget(model?.limit ?? 0, log);
   const file = model && (await import(`./providers/${model.provider}.mjs`));
@@ -146,12 +147,12 @@ async function start({ allow = [], model = null, port = 8080 }) {
 
   server.on("connect", (request, client, head) => {
     client.on("error", () => {});
-    const [host, targetPort] = request.url.toLowerCase().split(":");
-    if (!allowed.has(host) || targetPort !== "443") {
+    const [name, targetPort] = request.url.toLowerCase().split(":");
+    if (!allowed.has(name) || targetPort !== "443") {
       log({ refused: request.url });
       return client.end("HTTP/1.1 403 Forbidden\r\n\r\n");
     }
-    const upstream = net.connect(443, host, () => {
+    const upstream = net.connect(443, name, () => {
       client.write("HTTP/1.1 200 Connection Established\r\n\r\n");
       upstream.write(head);
       upstream.pipe(client).pipe(upstream);
@@ -159,7 +160,7 @@ async function start({ allow = [], model = null, port = 8080 }) {
     upstream.on("error", () => client.destroy());
     client.on("close", () => upstream.destroy());
   });
-  server.listen(port, () =>
+  server.listen(port, host, () =>
     log({ ready: server.address().port, limit: model?.limit }),
   );
 }

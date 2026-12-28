@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import { test, type TestContext } from "node:test";
+import type { Role } from "@buildmoot/shared";
 import * as db from "./index.ts";
 import { addMember, createTestDatabase } from "./testing.ts";
 
@@ -18,18 +19,18 @@ test("only invited people can sign in, and nothing is stored about others", asyn
   assert.equal((await pool.query("SELECT FROM person")).rowCount, 0);
 
   assert.deepEqual(await db.invite(pool, "Team", account(1)), {
-    role: "owner",
+    role: "admin",
     created: true,
   });
   assert.deepEqual(await db.invite(pool, "Team", account(2)), {
-    role: "member",
+    role: "editor",
     created: false,
   });
   const token = await db.signIn(pool, account(1));
   const me = await db.findSignedIn(pool, token!);
   assert.deepEqual(
     me?.workspaces.map(({ name, role }) => [name, role]),
-    [["Team", "owner"]],
+    [["Team", "admin"]],
   );
   // The invitation is used up, and the person can come back.
   assert.ok(await db.signIn(pool, account(1)));
@@ -117,4 +118,57 @@ test("removing someone cuts off their access at once, even while signed in", asy
   assert.deepEqual((await db.findSignedIn(pool, ben.token))?.workspaces, []);
   assert.equal(await db.signIn(pool, account(2)), null);
   assert.equal(await db.removePerson(pool, "Team", 2), false);
+});
+
+test("a workspace always keeps an admin, also when two of them act at once", async (t) => {
+  const pool = await setup(t);
+  const ana = await addMember(pool, "Team", 1);
+  const ben = await addMember(pool, "Team", 2);
+  const { workspaceId } = ana;
+  const change = (who: typeof ana, githubId: number, role: Role) =>
+    db.changeRole(pool, who.actor.id, workspaceId, githubId, role);
+  const roles = async () => {
+    const people = await db.listPeople(pool, ana.actor.id, workspaceId);
+    return people.map((p) => p.role).join();
+  };
+  const alone = { message: /user1 is the only admin/ };
+  await assert.rejects(change(ana, 1, "viewer"), alone);
+  const { id } = ana.actor;
+  await assert.rejects(db.removeMember(pool, id!, workspaceId, 1), alone);
+  await assert.rejects(db.removePerson(pool, "Team", 1), alone);
+  await assert.rejects(change(ben, 2, "admin"), db.NotAllowed);
+  await assert.rejects(change(ana, 99, "viewer"), db.ProjectNotFound);
+
+  // Someone who was invited and has not come yet cannot manage anything, so this is no help.
+  await db.invitePerson(pool, id!, workspaceId, account(3), "admin");
+  await assert.rejects(change(ana, 1, "viewer"), alone);
+  await change(ana, 3, "viewer");
+  assert.equal(await roles(), "admin,editor,viewer");
+
+  for (let i = 0; i < 5; i++) {
+    await change(ana, 2, "admin");
+    const done = await Promise.allSettled([
+      change(ana, 2, "editor"),
+      change(ben, 1, "editor"),
+    ]);
+    assert.equal(done.filter((d) => d.status === "fulfilled").length, 1);
+    const [winner, loser] =
+      done[0].status === "fulfilled" ? [ana, 2] : [ben, 1];
+    assert.equal((await roles()).split("admin").length, 2);
+    if (winner === ben) await change(ben, loser, "admin");
+    if (winner === ben) await change(ana, 2, "editor");
+  }
+});
+
+test("whoever runs the server can remove the last person, and then the next one is the admin", async (t) => {
+  const pool = await setup(t);
+  await addMember(pool, "Team", 1);
+  assert.equal(await db.removePerson(pool, "Team", 1), true);
+  const { role } = await db.invite(pool, "Team", account(2), "viewer");
+  assert.equal(role, "admin");
+  const third = await db.invite(pool, "Team", account(3), "viewer");
+  assert.equal(third.role, "viewer");
+  // Another invitation does not change what someone may do.
+  const again = await db.invite(pool, "Team", account(3), "admin");
+  assert.equal(again.role, "viewer");
 });

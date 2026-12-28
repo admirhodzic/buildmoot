@@ -1,4 +1,5 @@
 import type { FileRef } from "./files.ts";
+import type { Role } from "./roles.ts";
 import type { TaskFields } from "./tasks.ts";
 
 export interface Actor {
@@ -122,6 +123,11 @@ export interface EventPayloads {
   /** What the run has changed so far. The patch itself is not in the log. */
   "run.changed": { runId: string; changes: ChangeCount };
   "run.stop_requested": { runId: string };
+  /** Only the owner can write to the agent and stop it, until it is unlocked. */
+  "run.locked": { runId: string };
+  "run.unlocked": { runId: string };
+  /** The person `to` owns it now. Before that, it was the one who asked for it. */
+  "run.handed_over": { runId: string; to: string };
   "run.finished": { runId: string } & RunResult &
     Partial<RunCost> & {
       /** Null when the agent's last changes could not be saved. Those of "run.changed" are kept then. */
@@ -231,6 +237,8 @@ export interface LiveMessage {
   events: SessionEvent[];
   /** Everyone who has the session open now. */
   present: PresentPerson[];
+  /** What the reader may do now. */
+  role: Role;
   /** There are more events, and they follow at once. */
   more: boolean;
 }

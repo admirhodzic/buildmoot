@@ -5,13 +5,13 @@ export interface Agent {
   name: string;
   /** Whose model it uses, and so which of the workspace's keys. */
   provider: string;
-  /** It takes no new work until an owner resumes it. */
+  /** It takes no new work until an admin resumes it. */
   isPaused: boolean;
   /** It answers, plans and reviews. Nothing that it changes is saved. */
   isReadOnly: boolean;
 }
 
-/** What owners decide about an agent. A change affects only the work that people ask for after it. */
+/** What admins decide about an agent. A change affects only the work that people ask for after it. */
 export interface AgentSettings extends Omit<Agent, "id"> {
   /** Null for the provider's standard model, which the server's operator chose. */
   model: string | null;
@@ -48,7 +48,7 @@ export interface Provider {
   /** The program that works with its models, as the runner knows it, and what people call that. */
   kind: string;
   program: string;
-  /** The models that owners can choose, with the price of a million tokens in dollars: read, written. */
+  /** The models that admins can choose, with the price of a million tokens in dollars: read, written. */
   models: { id: string; name: string; price: [number, number] }[];
 }
 

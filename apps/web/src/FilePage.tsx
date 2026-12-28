@@ -44,14 +44,16 @@ interface FilePageProps {
 
 /** One file: to read, to edit together, and to talk about. */
 export default function FilePage({ file, version }: FilePageProps) {
-  const { details, send, show, fail } = useSession();
+  const { details, send, show, fail, canWork } = useSession();
   const { id, name, isText } = file;
   const look = lookOf(name, isText);
   const canRead = look !== "text";
   const isEmpty = newest(file).size === 0;
-  const [way, setWay] = useState<Way>(
+  const [picked, setWay] = useState<Way>(
     isText && (!canRead || isEmpty) ? "edit" : "read",
   );
+  // Without a nicer way to show it, a viewer sees the text itself and cannot change it.
+  const way = canWork ? picked : canRead ? "read" : "edit";
   const [quote, setQuote] = useState("");
   const path = `/api/sessions/${details.id}/files/${id}`;
   const replace = async (files: FileList) => {
@@ -95,16 +97,18 @@ export default function FilePage({ file, version }: FilePageProps) {
           >
             Download
           </a>
-          <Menu label="More about this file">
-            {isText && (
-              <button onClick={() => void send(`files/${id}/keep`)}>
-                Save a version now
+          {canWork && (
+            <Menu label="More about this file">
+              {isText && (
+                <button onClick={() => void send(`files/${id}/keep`)}>
+                  Save a version now
+                </button>
+              )}
+              <button className="danger" onClick={() => void remove()}>
+                Remove
               </button>
-            )}
-            <button className="danger" onClick={() => void remove()}>
-              Remove
-            </button>
-          </Menu>
+            </Menu>
+          )}
         </div>
       </div>
       <h2>{name}</h2>
@@ -118,12 +122,12 @@ export default function FilePage({ file, version }: FilePageProps) {
               Read
             </button>
           )}
-          {isText && (
+          {isText && (canWork || !canRead) && (
             <button
               aria-pressed={!version && way === "edit"}
               onClick={() => choose("edit")}
             >
-              Edit
+              {canWork ? "Edit" : "Read"}
             </button>
           )}
           <button
@@ -143,7 +147,7 @@ export default function FilePage({ file, version }: FilePageProps) {
       ) : (
         <Shown file={file} look={look} />
       )}
-      {!isText && !version && (
+      {!isText && !version && canWork && (
         <div className="buttons">
           <FilePicker isSingle label="Upload a new version" onFiles={replace}>
             Upload a new version
@@ -239,7 +243,7 @@ interface TextViewProps {
 }
 
 function TextView({ file, way, look, onQuote }: TextViewProps) {
-  const { nameOf } = useSession();
+  const { nameOf, canWork } = useSession();
   const { live, state, text, onMoved } = useLiveText(file.id);
   const { isLoaded, isConnected, isSaved, problem } = state;
   const box = useRef<HTMLDivElement>(null);
@@ -265,7 +269,7 @@ function TextView({ file, way, look, onQuote }: TextViewProps) {
             <Document text={text} />
           ) : (
             <p className="empty">
-              This document is empty. Press Edit to write.
+              This document is empty.{canWork && " Press Edit to write."}
             </p>
           )}
         </div>
@@ -275,8 +279,9 @@ function TextView({ file, way, look, onQuote }: TextViewProps) {
             {...{ live, nameOf, onMoved }}
             label={file.name}
             onSelect={onQuote}
+            isReadOnly={!canWork}
           />
-          {problem ? (
+          {!canWork && isSaved ? null : problem ? (
             <p role="alert">{problem}</p>
           ) : (
             <p role="status" className="help">
@@ -320,7 +325,7 @@ function Page({ file, text }: { file: SessionFile; text: string }) {
 
 /** All versions, and what the chosen one changed. */
 function Versions({ file, version }: { file: SessionFile; version: number }) {
-  const { details, nameOf, send, show } = useSession();
+  const { details, nameOf, send, show, canWork } = useSession();
   const { id, isText, versions } = file;
   const chosen = versions.find((v) => v.version === version);
   const isNewest = version === newest(file).version;
@@ -348,7 +353,7 @@ function Versions({ file, version }: { file: SessionFile; version: number }) {
       {chosen && (
         <>
           <div className="buttons">
-            {!isNewest && (
+            {!isNewest && canWork && (
               <Action
                 icon="undo"
                 onClick={async () => {
@@ -481,7 +486,7 @@ interface CommentsProps {
 
 /** What people say about the file, and a way to give that to an agent. */
 function Comments({ file, quote, onQuoted }: CommentsProps) {
-  const { send } = useSession();
+  const { send, canWork } = useSession();
   const [text, setText] = useState("");
   const open = openComments(file);
   const resolved = file.comments.filter((c) => c.resolvedBy);
@@ -503,7 +508,7 @@ function Comments({ file, quote, onQuoted }: CommentsProps) {
           ))}
         </ul>
       )}
-      {open.length > 0 && <AskAgent file={file} comments={open} />}
+      {canWork && open.length > 0 && <AskAgent file={file} comments={open} />}
       <form
         className="writer"
         onSubmit={(e) => {
@@ -556,7 +561,7 @@ function Comments({ file, quote, onQuoted }: CommentsProps) {
 }
 
 function Comment({ comment }: { comment: FileComment }) {
-  const { nameOf, send } = useSession();
+  const { nameOf, send, canWork } = useSession();
   const { id, quote, text, by, at, resolvedBy } = comment;
   return (
     <li className="comment" data-state={resolvedBy ? "resolved" : "open"}>
@@ -571,13 +576,15 @@ function Comment({ comment }: { comment: FileComment }) {
       {resolvedBy ? (
         <span className="help">Resolved by {nameOf(resolvedBy)}</span>
       ) : (
-        <Action
-          icon="check"
-          look="ghost"
-          onClick={() => send(`file-comments/${id}/resolve`)}
-        >
-          Resolve
-        </Action>
+        canWork && (
+          <Action
+            icon="check"
+            look="ghost"
+            onClick={() => send(`file-comments/${id}/resolve`)}
+          >
+            Resolve
+          </Action>
+        )
       )}
     </li>
   );

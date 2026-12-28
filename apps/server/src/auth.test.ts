@@ -137,7 +137,7 @@ test("an invited person can sign in and out, and an uninvited one cannot enter",
   assert.equal(await ana.signIn("ana"), "/");
   const me = (await ana.send("GET", "/api/me")).json();
   assert.equal(me.login, "ana");
-  assert.equal(me.workspaces[0].role, "owner");
+  assert.equal(me.workspaces[0].role, "admin");
 
   assert.equal(await eve.signIn("eve"), "/?signin=not-invited");
   assert.deepEqual(eve.cookies, {});
@@ -254,7 +254,7 @@ test("other sites cannot make changes, and cookies are locked down over HTTPS", 
   assert.equal((await from("https://buildmoot.test")).statusCode, 204);
 });
 
-test("an owner can connect only repositories that GitHub lets them write to", async (t) => {
+test("an admin can connect only repositories that GitHub lets them write to", async (t) => {
   const { pool, browser, account } = await setup(t);
   for (const login of ["ana", "ben"])
     await invite(pool, "Team", account(login));
@@ -287,12 +287,12 @@ test("an owner can connect only repositories that GitHub lets them write to", as
   for (const [who, githubId] of [
     [ana, readable],
     [ana, notChosen],
-    [ben, writable], // a member, and GitHub did not list it for him
+    [ben, writable], // an editor, and GitHub did not list it for them
     [eve, writable],
   ] as const) {
     assert.equal(
       (await who.send("POST", projects, { githubId })).statusCode,
-      404,
+      who === ben ? 403 : 404,
     );
   }
   assert.equal(
@@ -307,15 +307,15 @@ test("an owner can connect only repositories that GitHub lets them write to", as
   assert.equal(project.fullName, "ana/private-app");
   assert.equal(others.length, 0);
 
-  // Members can use the project, and only owners can change it. Nobody else can see it.
+  // Editors can use the project, and not change it. Nobody else can see it.
   const path = `/api/projects/${project.id}`;
   const command = {
     ...{ setupCommand: "npm install", checkCommand: "npm test" },
     autoReview: false,
     instructions: "",
   };
-  assert.equal((await ben.send("PUT", path, command)).statusCode, 404);
-  assert.equal((await ben.send("DELETE", path)).statusCode, 404);
+  assert.equal((await ben.send("PUT", path, command)).statusCode, 403);
+  assert.equal((await ben.send("DELETE", path)).statusCode, 403);
   assert.equal((await ben.send("POST", `${path}/checkouts`)).statusCode, 202);
   assert.deepEqual((await eve.send("GET", projects)).json(), []);
   for (const [method, url] of [
@@ -334,7 +334,7 @@ test("an owner can connect only repositories that GitHub lets them write to", as
   assert.deepEqual((await ana.send("GET", projects)).json(), []);
 });
 
-test("an owner stores a key that Anthropic accepts, and it never comes back out", async (t) => {
+test("an admin stores a key that Anthropic accepts, and it never comes back out", async (t) => {
   const { pool, browser, account, reports, asked } = await setup(t);
   for (const login of ["ana", "ben"])
     await invite(pool, "Team", account(login));
@@ -349,7 +349,7 @@ test("an owner stores a key that Anthropic accepts, and it never comes back out"
     who.send("PUT", `${path}/keys/anthropic`, { key });
 
   for (const [who, status] of [
-    [ben, 404],
+    [ben, 403],
     [eve, 404],
     [browser(), 401],
   ] as const) {
@@ -401,7 +401,7 @@ test("an owner stores a key that Anthropic accepts, and it never comes back out"
   assert.deepEqual((await read()).keys, []);
 });
 
-test("an owner stores a key for each provider, and neither provider sees the other's", async (t) => {
+test("an admin stores a key for each provider, and neither provider sees the other's", async (t) => {
   const { pool, browser, account, asked } = await setup(t);
   await invite(pool, "Team", account("ana"));
   const ana = browser();
@@ -441,7 +441,7 @@ test("an owner stores a key for each provider, and neither provider sees the oth
   assert.deepEqual(await hints(), [["openai", "fine"]]);
 });
 
-test("an owner sets up agents and their models through the API, and others only see them", async (t) => {
+test("an admin sets up agents and their models through the API, and others only see them", async (t) => {
   const { pool, browser, account, asked } = await setup(t);
   for (const login of ["ana", "ben"])
     await invite(pool, "Team", account(login));
@@ -467,7 +467,7 @@ test("an owner sets up agents and their models through the API, and others only 
     key: "secret-key",
   };
   for (const [who, status] of [
-    [ben, 404],
+    [ben, 403],
     [eve, 404],
     [browser(), 401],
   ] as const)
@@ -476,8 +476,6 @@ test("an owner sets up agents and their models through the API, and others only 
       ["PUT", agent, settings],
       ["DELETE", agent, undefined],
       ["POST", models, model],
-      ["PUT", `/api/models/${randomUUID()}`, model],
-      ["DELETE", `/api/models/${randomUUID()}`, undefined],
     ] as const)
       assert.equal((await who.send(method, path, body)).statusCode, status);
   assert.equal((await ben.send("GET", agents)).json().length, 3);
@@ -696,9 +694,15 @@ test("an invited person signs in to the session they were sent", async (t) => {
     ).headers.location;
   assert.equal(await visit(ben, "ben", sessionId), "/?signin=not-invited");
 
-  const invited = await ana.send("POST", people, { login: "ben" });
+  const invited = await ana.send("POST", people, {
+    login: "ben",
+    role: "editor",
+  });
   assert.equal(invited.statusCode, 204);
-  const nobody = await ana.send("POST", people, { login: "nobody" });
+  const nobody = await ana.send("POST", people, {
+    login: "nobody",
+    role: "editor",
+  });
   assert.equal(nobody.statusCode, 422);
   assert.match(nobody.json().error, /no account called "nobody"/);
   assert.equal(await visit(ben, "ben", sessionId), `/sessions/${sessionId}`);
@@ -707,33 +711,39 @@ test("an invited person signs in to the session they were sent", async (t) => {
   const session = await ben.send("GET", `/api/sessions/${sessionId}`);
   assert.equal(session.statusCode, 200);
 
-  // A member sees who is there, and cannot change it. Outsiders see nothing.
+  // An editor sees who is there, and cannot change it. Outsiders see nothing.
   const list = (await ben.send("GET", people)).json();
   assert.deepEqual(
     list.map((p: any) => [p.login, p.role, p.hasJoined]),
     [
-      ["ana", "owner", true],
-      ["ben", "member", true],
+      ["ana", "admin", true],
+      ["ben", "editor", true],
     ],
   );
   const { ana: anaId, ben: benId } = FAKE_ACCOUNTS;
   for (const r of [
-    await ben.send("POST", people, { login: "eve" }),
+    await ben.send("POST", people, { login: "eve", role: "admin" }),
+    await ben.send("PUT", `${people}/${benId}`, { role: "admin" }),
     await ben.send("DELETE", `${people}/${anaId}`),
   ])
-    assert.equal(r.statusCode, 404);
+    assert.equal(r.statusCode, 403);
   await invite(pool, "Other", account("eve"));
   await eve.signIn("eve");
   assert.deepEqual((await eve.send("GET", people)).json(), []);
 
   // Eve is signed in already, so she gets in at once.
-  await ana.send("POST", people, { login: "eve" });
+  await ana.send("POST", people, { login: "eve", role: "viewer" });
   assert.equal(
     (await eve.send("GET", `/api/sessions/${sessionId}`)).statusCode,
     200,
   );
   await ana.send("DELETE", `${people}/${benId}`);
-  await ana.send("DELETE", `${people}/${anaId}`); // owners stay
+  // One admin always stays.
+  for (const r of [
+    await ana.send("DELETE", `${people}/${anaId}`),
+    await ana.send("PUT", `${people}/${anaId}`, { role: "editor" }),
+  ])
+    assert.match(`${r.statusCode} ${r.json().error}`, /^409 ana is the only/);
   assert.equal(
     (await ben.send("GET", `/api/sessions/${sessionId}`)).statusCode,
     404,

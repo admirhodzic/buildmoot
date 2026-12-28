@@ -54,7 +54,7 @@ async function setup(t: TestContext) {
   };
 }
 
-test("an owner adds a second Claude, and a change counts only for runs asked for later", async (t) => {
+test("an admin adds a second Claude, and a change counts only for runs asked for later", async (t) => {
   const s = await setup(t);
   const { pool, owner, workspaceId } = s;
   const id = await db.createAgent(pool, owner, workspaceId, careful);
@@ -83,7 +83,7 @@ test("an owner adds a second Claude, and a change counts only for runs asked for
   );
 });
 
-test("only owners decide about agents, and only what works can be saved", async (t) => {
+test("only admins decide about agents, and only what works can be saved", async (t) => {
   const s = await setup(t);
   const { pool, owner, workspaceId } = s;
   const id = await db.createAgent(pool, owner, workspaceId, careful);
@@ -93,7 +93,10 @@ test("only owners decide about agents, and only what works can be saved", async 
       () => db.changeAgent(pool, other, id, careful),
       () => db.removeAgent(pool, other, id),
     ])
-      await assert.rejects(attempt, db.ProjectNotFound);
+      await assert.rejects(
+        attempt,
+        other === s.ben ? db.NotAllowed : db.ProjectNotFound,
+      );
   assert.equal((await db.listAgents(pool, s.ben, workspaceId)).length, 3);
   assert.deepEqual(await db.listAgents(pool, s.eve, workspaceId), []);
 
@@ -224,7 +227,7 @@ test("every agent gets the repository's instructions as they are when it starts"
     });
   await s.start(null);
   await change(s.owner, " Use tabs. ");
-  await assert.rejects(change(s.ben, "No"), db.ProjectNotFound);
+  await assert.rejects(change(s.ben, "No"), db.NotAllowed);
   assert.equal((await s.claim())!.repositoryInstructions, "Use tabs.");
 });
 
@@ -234,8 +237,8 @@ test("an open-weight model belongs to its workspace, with a key that goes nowher
   const glm = TESTED_MODELS[0]!;
   const create = (person: string) =>
     db.createModel(pool, testVault, person, workspaceId, glm, "glm-key");
-  for (const other of [s.ben, s.eve])
-    await assert.rejects(create(other), db.ProjectNotFound);
+  await assert.rejects(create(s.ben), db.NotAllowed);
+  await assert.rejects(create(s.eve), db.ProjectNotFound);
   const modelId = await create(owner);
   assert.deepEqual(await db.listModels(pool, s.ben, workspaceId), [
     { id: modelId, ...glm },
@@ -258,7 +261,7 @@ test("an open-weight model belongs to its workspace, with a key that goes nowher
         key,
       ] as const),
     );
-  await assert.rejects(change({}, null, s.ben), db.ProjectNotFound);
+  await assert.rejects(change({}, null, s.ben), db.NotAllowed);
   await change({ prices: { input: 1, cached: 2, output: 3 } });
   const job = (await s.claim())!;
   assert.equal(job.agent.kind, "opencode");
@@ -267,7 +270,7 @@ test("an open-weight model belongs to its workspace, with a key that goes nowher
   });
   assert.equal(await db.openKey(pool, testVault, job.id), "glm-key");
 
-  // An owner cannot read a key that another one entered by sending it to an address of their own.
+  // An admin cannot read a key that another one entered by sending it to an address of their own.
   for (const changes of [
     { url: "https://evil.example/v1" },
     { model: "other" },
@@ -284,10 +287,7 @@ test("an open-weight model belongs to its workspace, with a key that goes nowher
   );
   await s.finish(job);
   await db.removeAgent(pool, owner, id);
-  await assert.rejects(
-    db.removeModel(pool, s.ben, modelId),
-    db.ProjectNotFound,
-  );
+  await assert.rejects(db.removeModel(pool, s.ben, modelId), db.NotAllowed);
   await db.removeModel(pool, owner, modelId);
   const { keys } = await db.readSpending(pool, owner, workspaceId);
   assert.deepEqual(

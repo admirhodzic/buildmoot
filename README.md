@@ -35,7 +35,7 @@ An agent drafts a list of tasks, or people write it themselves. People edit the 
 
 ### 3. Let agents work, and steer them
 
-Claude and Codex work on the tasks, up to three at a time. Everyone can watch, send them messages and stop them.
+Claude and Codex work on the tasks, up to three at a time. Everyone can watch. Editors can also send them messages and stop them, unless the person who owns the run has locked it.
 
 ### 4. Review the result
 
@@ -71,7 +71,8 @@ A session does not need a repository. Without one, agents write documents and ot
 - **Documents without a repository:** agents write reports, plans, web pages or Office files. Everyone can read, comment on and download them, and go back to earlier versions.
 - **Writing together:** several people can type in the same text at once and see each other's cursors, also while an agent changes it.
 - **Attached files:** add files to a session or a message with the button, by pasting, or by dropping them on the page. Agents get them too.
-- **Members by invitation:** people sign in with GitHub. Owners manage members, repositories, keys and limits.
+- **Members by invitation:** people sign in with GitHub. Admins manage members, repositories, agents, keys and limits.
+- **Roles:** viewers follow and comment, editors work with agents and approve, maintainers change repository settings, and admins manage the workspace. The owner of a run can lock it or hand it over.
 - **Light and dark themes**, and a layout for phones.
 
 **Working with agents**
@@ -93,7 +94,7 @@ A session does not need a repository. Without one, agents write documents and ot
 
 **Safety**
 
-- **Sandboxes:** every run has its own Docker container, which reaches only the sites you allow.
+- **Sandboxes:** every run has its own Docker container, or its own machine at [E2B](https://e2b.dev), which reaches only the sites you allow.
 - **Secrets stay outside:** a sandbox never holds a provider key or a GitHub credential. Stored provider keys are encrypted.
 - **People decide:** agents cannot approve anything or push code.
 
@@ -105,14 +106,12 @@ One developer is building Buildmoot, in stages and without fixed dates. Plans ca
 
 **Next: a beta for outside teams**
 
-- Roles: viewer, editor, maintainer and admin
 - Approval requests, when an agent wants to do something restricted
 - Budgets for a session and a workspace
 - Private previews of the web app that an agent is working on
 - Comments on single lines of a change
 - Notifications in the app and by email
 - Search in a session's history, and a record of who approved what that admins can export
-- Hosted sandboxes with stronger isolation than local Docker
 
 **General release**
 
@@ -192,18 +191,18 @@ Restart `npm run dev` after you change `.env`.
 
 To change the database, add a numbered SQL file to `packages/db/migrations`. The backend and the runner apply new files when they start. Never edit a file that has already run somewhere else.
 
-| Command                                   | What it does                                                                                                                                                                                                  |
-| ----------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `npm run check`                           | Checks formatting, secrets, licences and types, and runs the tests                                                                                                                                            |
-| `npm run test:sandbox`                    | Opens a repository in real sandboxes, tries to break out, and merges work. Takes a few minutes                                                                                                                |
-| `npm run test:claude`                     | Gives real Claude small tasks in real sandboxes. Needs `ANTHROPIC_API_KEY` in `.env` and costs up to about a dollar                                                                                           |
-| `npm run test:codex`                      | The same tests with real Codex. Needs `OPENAI_API_KEY` in `.env` and costs up to about a dollar                                                                                                               |
-| `npm run test:opencode`                   | The same tests with the open-weight models that Buildmoot marks as tested. Needs `OPENROUTER_API_KEY` in `.env` and costs less than a dollar                                                                  |
-| `npm run test:team`                       | Lets real Claude and real Codex resolve a conflict and find a planted bug. Needs both keys                                                                                                                    |
-| `npm run test:stage`                      | Rehearses crashes, a lost connection, invalid keys and several tasks at once with real Claude. With `OPENAI_API_KEY` too, Claude and Codex also build a small feature together. Costs up to about two dollars |
-| `npm run backup`                          | Saves the development database to `backups/`                                                                                                                                                                  |
-| `npm run backup:test`                     | Saves a backup, restores it to a temporary database and compares row counts                                                                                                                                   |
-| `docker compose --profile app up --build` | Runs the image a deployment would use, on http://localhost:3100. Its runner cannot open sandboxes yet                                                                                                         |
+| Command                                   | What it does                                                                                                                                                                                                   |
+| ----------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `npm run check`                           | Checks formatting, secrets, licences and types, and runs the tests                                                                                                                                             |
+| `npm run test:sandbox`                    | Opens a repository in real sandboxes, tries to break out, and merges work. Takes a few minutes, and a few cents with [E2B](docs/guide.md#hosted-sandboxes)                                                     |
+| `npm run test:claude`                     | Gives real Claude small tasks in real sandboxes. Needs `ANTHROPIC_API_KEY` in `.env` and costs up to about a dollar                                                                                            |
+| `npm run test:codex`                      | The same tests with real Codex. Needs `OPENAI_API_KEY` in `.env` and costs up to about a dollar                                                                                                                |
+| `npm run test:opencode`                   | The same tests with the open-weight models that Buildmoot marks as tested. Needs `OPENROUTER_API_KEY` in `.env` and costs less than a dollar                                                                   |
+| `npm run test:team`                       | Lets real Claude and real Codex resolve a conflict and find a planted bug. Needs both keys                                                                                                                     |
+| `npm run test:stage`                      | Rehearses crashes, a lost connection, invalid keys and several tasks at once with real Claude. With `OPENAI_API_KEY` too, Claude and Codex also build a small feature together. Costs up to about two dollars  |
+| `npm run backup`                          | Saves the development database to `backups/`                                                                                                                                                                   |
+| `npm run backup:test`                     | Saves a backup, restores it to a temporary database and compares row counts                                                                                                                                    |
+| `docker compose --profile app up --build` | Runs the image a deployment would use, on http://localhost:3100. Its runner needs [E2B](docs/guide.md#hosted-sandboxes) for sandboxes, and opens no repositories, because it does not get the GitHub App's key |
 
 The same checks run on every pull request. The tests need the database.
 

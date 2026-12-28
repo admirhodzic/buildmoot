@@ -1,5 +1,11 @@
 import { createContext, useContext } from "react";
-import type { Agent, Me, Project, SessionDetails } from "@buildmoot/shared";
+import type {
+  Agent,
+  Me,
+  Project,
+  Role,
+  SessionDetails,
+} from "@buildmoot/shared";
 import type { Conversation, Run } from "./conversation.ts";
 import type { SessionFile } from "./files.ts";
 import type { View } from "./navigation.ts";
@@ -11,6 +17,12 @@ export interface SessionContext {
   /** What people call the session, on one line. */
   name: string;
   me: Me;
+  /** What this person may do in the workspace now. */
+  role: Role;
+  /** Whether they may do more than read and comment. */
+  canWork: boolean;
+  /** Whether they may write to this run's agent and stop it. */
+  maySteer: (run: Run) => boolean;
   conversation: Conversation;
   list: TaskList;
   /** By their ids, also those that were removed. */
@@ -29,6 +41,8 @@ export interface SessionContext {
   /** Why this agent cannot work now, or null. */
   missingFor: (agent: Agent) => string | null;
   reloadProjects: () => void;
+  /** Looks up again who is in the workspace, and its agents. */
+  reload: () => void;
   /**
    * Sends a change to the session. `path` continues the session's own. Resolves to whether it worked,
    * and shows people why if it did not.

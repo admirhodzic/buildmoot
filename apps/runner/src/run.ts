@@ -68,7 +68,7 @@ import {
   revisionPrompt,
   rulesFor,
 } from "./prompt.ts";
-import { SandboxOutdated, type Sandbox, type Usage } from "./sandbox.ts";
+import { SandboxProblem, type Sandbox, type Usage } from "./sandbox.ts";
 
 export interface RunContext extends CheckoutContext {
   pool: Pool;
@@ -494,13 +494,13 @@ export async function runAgent(
       (error: unknown) => {
         reportError("runner", error, { run: job.id });
         throw new Problem(
-          `This server can no longer open the workspace's ${service} key. An owner needs to add it again.`,
+          `This server can no longer open the workspace's ${service} key. An admin needs to add it again.`,
         );
       },
     );
     if (key) return key;
     throw new Problem(
-      `This workspace needs ${aKeyOf(provider)}. An owner can add one, and then you can retry.`,
+      `This workspace needs ${aKeyOf(provider)}. An admin can add one, and then you can retry.`,
     );
   };
 
@@ -546,7 +546,7 @@ export async function runAgent(
   else if (usage.limited)
     result = {
       status: "failed",
-      problem: `This run reached its ${dollars(job.limit)} spending limit and was stopped. An owner can raise the limit, and then you can retry.`,
+      problem: `This run reached its ${dollars(job.limit)} spending limit and was stopped. An admin can raise the limit, and then you can retry.`,
     };
   const sandboxSeconds = sandboxSince
     ? Math.ceil((performance.now() - sandboxSince) / 1000)
@@ -565,7 +565,7 @@ export async function runAgent(
     if (stop.aborted) return "The runner stopped while the agent was working.";
     if (timeUp.aborted)
       return `This took longer than ${minutes} minutes and was stopped.`;
-    if (error instanceof Problem || error instanceof SandboxOutdated)
+    if (error instanceof Problem || error instanceof SandboxProblem)
       return error.message;
     if (error instanceof ChangesTooLarge)
       return `${name} finished, but its changes are larger than 5 MB and could not be saved. Files that should not be saved belong in .gitignore.`;
@@ -574,7 +574,7 @@ export async function runAgent(
     if (error instanceof RepositoryUnavailable)
       return "Buildmoot can no longer read this repository. Check its access on GitHub.";
     if (error instanceof AgentError && /authentication/i.test(error.message))
-      return `${service} did not accept this workspace's API key. An owner can replace it, and then you can retry.`;
+      return `${service} did not accept this workspace's API key. An admin can replace it, and then you can retry.`;
     if (error instanceof AgentError)
       return `${name} could not go on: ${error.message.slice(0, 500)}`;
     if (!stopped && !lost) reportError("runner", error, { run: job.id });

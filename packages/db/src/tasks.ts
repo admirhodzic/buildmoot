@@ -16,6 +16,7 @@ import {
 } from "./events.ts";
 import type { Pool, Transaction } from "./index.ts";
 import { ProjectNotFound } from "./projects.ts";
+import { mayWork } from "./roles.ts";
 import { addRun, AgentUnavailable, KeyMissing, type RunJob } from "./runs.ts";
 
 /** There is no such task in this session. */
@@ -435,12 +436,8 @@ export async function startWaiting(
     await forgetStart(client, taskId);
     const actor = { type: "person", id } as const;
     let problem: string | null = null;
-    const { rowCount } = await client.query(
-      `SELECT FROM session s JOIN member m USING (workspace_id) WHERE s.id = $1 AND m.person_id = $2`,
-      [sessionId, id],
-    );
-    if (!rowCount)
-      problem = "Whoever wanted to start it is not in the workspace any more.";
+    if (!(await mayWork(client, id, sessionId)))
+      problem = "Whoever wanted to start it may not start work any more.";
     else
       try {
         const run = { ...newRun(task, startProjectId, isFree), causedBy };

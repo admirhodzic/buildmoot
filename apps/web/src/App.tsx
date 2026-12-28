@@ -1,6 +1,11 @@
 import { useCallback, useEffect, useState } from "react";
-import type { Me, SessionSummary, Workspace } from "@buildmoot/shared";
-import { api } from "./api.ts";
+import {
+  hasRole,
+  type Me,
+  type SessionSummary,
+  type Workspace,
+} from "@buildmoot/shared";
+import { api, ROLE_CHANGED } from "./api.ts";
 import { Icon } from "./icons.tsx";
 import {
   follow,
@@ -27,7 +32,7 @@ import {
 /** Why the last attempt to sign in did not work. The backend adds it to the address. */
 const PROBLEMS: Record<string, string> = {
   "not-invited":
-    "This GitHub account has not been invited. Ask the owner of a workspace to invite you.",
+    "This GitHub account has not been invited. Ask an admin of a workspace to invite you.",
   "not-set-up": "Sign-in is not set up on this server yet.",
   cancelled: "You cancelled the sign-in.",
   expired:
@@ -66,10 +71,33 @@ export function App() {
     void loadAccount().then(setAccount);
   }, []);
 
+  /** Looks up again what this person may do, because an admin can change that at any time. */
+  const refresh = useCallback(async () => {
+    const now = await loadAccount();
+    if (typeof now === "string" && now !== "signed-out") return; // it is only not responding
+    setAccount((old) =>
+      typeof old !== "object" || JSON.stringify(old) === JSON.stringify(now)
+        ? old
+        : now,
+    );
+  }, []);
+  useEffect(() => {
+    const look = () => void (document.hidden || refresh());
+    const timer = setInterval(look, 10_000);
+    addEventListener(ROLE_CHANGED, look);
+    document.addEventListener("visibilitychange", look);
+    return () => {
+      clearInterval(timer);
+      removeEventListener(ROLE_CHANGED, look);
+      document.removeEventListener("visibilitychange", look);
+    };
+  }, [refresh]);
+
   if (typeof account === "object")
     return (
       <>
         <Shell
+          onRole={refresh}
           me={account}
           route={route}
           problem={problem}
@@ -151,10 +179,13 @@ interface ShellProps {
   problem?: string;
   onRead: () => void;
   onSignedOut: () => void;
+  /** Called when this person has another role now. */
+  onRole: () => void;
 }
 
 /** The navigation, with a page beside it. */
-function Shell({ me, route, problem, onRead, onSignedOut }: ShellProps) {
+function Shell(props: ShellProps) {
+  const { me, route, problem, onRead, onSignedOut, onRole } = props;
   const [chosen, setChosen] = useState(() => localStorage.getItem(CHOSEN));
   const [isOpen, setOpen] = useState(false);
   const [failed, setFailed] = useState(false);
@@ -164,6 +195,7 @@ function Shell({ me, route, problem, onRead, onSignedOut }: ShellProps) {
     localStorage.setItem(CHOSEN, id);
     setChosen(id);
   }, []);
+  const canWork = workspace && hasRole(workspace.role, "editor");
   const page = route.page === "session" ? route.id : route.page;
   const { sessions, reload } = useSessions(workspace?.id, page);
   useEffect(() => setOpen(false), [route]);
@@ -210,8 +242,8 @@ function Shell({ me, route, problem, onRead, onSignedOut }: ShellProps) {
               className="entry"
               aria-current={route.page === "home" ? "page" : undefined}
             >
-              <Icon name="plus" />
-              New session
+              <Icon name={canWork ? "plus" : "chat"} />
+              {canWork ? "New session" : "All sessions"}
             </a>
             <a
               {...follow(settingsPath("repositories"))}
@@ -292,7 +324,9 @@ function Shell({ me, route, problem, onRead, onSignedOut }: ShellProps) {
               />
             </div>
           )}
-          <Page {...{ me, route, workspace, sessions, choose, reload }} />
+          <Page
+            {...{ me, route, workspace, sessions, choose, reload, onRole }}
+          />
         </div>
       </MenuContext>
     </div>
@@ -307,9 +341,10 @@ interface PageProps {
   choose: (workspaceId: string) => void;
   /** Looks the sessions up again. */
   reload: () => void;
+  onRole: () => void;
 }
 function Page(props: PageProps) {
-  const { me, route, workspace, sessions, choose, reload } = props;
+  const { me, route, workspace, sessions, choose, reload, onRole } = props;
   if (route.page === "session")
     return (
       <Session
@@ -317,6 +352,7 @@ function Page(props: PageProps) {
         {...{ id: route.id, view: route.view, me }}
         onWorkspace={choose}
         onRenamed={reload}
+        onRole={onRole}
       />
     );
   if (!workspace)
@@ -325,7 +361,7 @@ function Page(props: PageProps) {
         <PageHeader>
           <h1>No workspace yet</h1>
         </PageHeader>
-        <p>You are not in any workspace. Ask an owner to invite you.</p>
+        <p>You are not in any workspace. Ask an admin to invite you.</p>
       </main>
     );
   if (route.page === "settings")

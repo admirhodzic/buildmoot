@@ -30,10 +30,10 @@ const isWorkOf = (run: Run, agent: Agent) =>
 /** Where people write to each other and to agents. */
 export function Composer({ active: all, address }: ComposerProps) {
   const session = useSession();
-  const { details, list, projects, project, missingFor } = session;
+  const { details, list, projects, project, missingFor, canWork } = session;
   const { tasks } = list;
   const [text, setText] = useState("");
-  const agents = details.agents.filter((a) => !a.isPaused);
+  const agents = canWork ? details.agents.filter((a) => !a.isPaused) : [];
   const mentioned = mentionedAgents(text, details.agents);
   const agent = mentioned[0];
   const its = all.filter(
@@ -52,12 +52,18 @@ export function Composer({ active: all, address }: ComposerProps) {
     else if (!choice && shown) setPicked({ agentId: agent.id, to: shown });
   }, [agent?.id, choice, shown]);
   const obstacleFor = (agent: Agent) => {
+    if (!canWork)
+      return `Viewers cannot give agents work. Take out “@${agent.name}” to write to people.`;
     if (mentioned.length > 1) return "Mention one agent at a time.";
     if (recipient.kind === "unclear")
       return `${agent.name} works on several tasks. Choose which one this is for.`;
     if (recipient.kind === "ended")
       return "The run that this was for has ended. Choose where it goes now.";
     if (!active) return missingFor(agent);
+    if (!session.maySteer(active)) {
+      const owner = session.nameOf(active.owner);
+      return `${owner} locked this run, so only ${owner} can write to ${agent.name}. Take out “@${agent.name}” to write to people.`;
+    }
     return active.stopping
       ? `${agent.name} is stopping. You can send this in a moment.`
       : null;
@@ -105,7 +111,7 @@ export function Composer({ active: all, address }: ComposerProps) {
   const busy = useRef(false);
   const [isSending, setSending] = useState(false);
   const box = useRef<HTMLTextAreaElement>(null);
-  useDrop(box, ".talk", attached.add);
+  useDrop(box, ".talk", canWork ? attached.add : () => {});
   const mention = (name: string) => {
     setText(`@${name} ${text}`);
     box.current?.focus();
@@ -142,7 +148,7 @@ export function Composer({ active: all, address }: ComposerProps) {
         }
         value={text}
         onChange={(e) => setText(e.target.value)}
-        onPaste={pasteInto(attached)}
+        onPaste={canWork ? pasteInto(attached) : undefined}
         onKeyDown={(e) => {
           // On a touch screen, Enter begins a new line as people expect there.
           const isSend =
@@ -157,7 +163,13 @@ export function Composer({ active: all, address }: ComposerProps) {
       />
       <PickedFiles {...attached} />
       <div className="writer-bar">
-        <FilePicker label="Attach files" look="ghost" onFiles={attached.add} />
+        {canWork && (
+          <FilePicker
+            label="Attach files"
+            look="ghost"
+            onFiles={attached.add}
+          />
+        )}
         {!agent &&
           agents.map(({ id, name }) => (
             <button
@@ -169,39 +181,45 @@ export function Composer({ active: all, address }: ComposerProps) {
               <Avatar name={name} isAgent />@{name}
             </button>
           ))}
-        {agent && mentioned.length === 1 && (its.length > 0 || !shown) && (
-          <select
-            aria-label="Goes to"
-            value={shown ?? ""}
-            onChange={(e) =>
-              setPicked({ agentId: agent.id, to: e.target.value })
-            }
-          >
-            {!shown && (
-              <option value="" disabled>
-                Choose a task…
-              </option>
-            )}
-            {its.map((run) => (
-              <option key={run.runId} value={run.runId}>
-                {nameOf(run, tasks)}
-                {run.stopping
-                  ? " (stopping)"
-                  : run.isTaken
-                    ? " (working)"
-                    : " (in line)"}
-              </option>
-            ))}
-            <option value={NEW_TASK}>A new task</option>
-          </select>
-        )}
-        {agent && recipient.kind === NEW_TASK && projects.length > 0 && (
-          <ProjectChoice
-            projects={projects}
-            value={project && project.id}
-            onChange={session.setProject}
-          />
-        )}
+        {canWork &&
+          agent &&
+          mentioned.length === 1 &&
+          (its.length > 0 || !shown) && (
+            <select
+              aria-label="Goes to"
+              value={shown ?? ""}
+              onChange={(e) =>
+                setPicked({ agentId: agent.id, to: e.target.value })
+              }
+            >
+              {!shown && (
+                <option value="" disabled>
+                  Choose a task…
+                </option>
+              )}
+              {its.map((run) => (
+                <option key={run.runId} value={run.runId}>
+                  {nameOf(run, tasks)}
+                  {run.stopping
+                    ? " (stopping)"
+                    : run.isTaken
+                      ? " (working)"
+                      : " (in line)"}
+                </option>
+              ))}
+              <option value={NEW_TASK}>A new task</option>
+            </select>
+          )}
+        {canWork &&
+          agent &&
+          recipient.kind === NEW_TASK &&
+          projects.length > 0 && (
+            <ProjectChoice
+              projects={projects}
+              value={project && project.id}
+              onChange={session.setProject}
+            />
+          )}
         <span className="space" />
         {agent && active && (
           <Action
@@ -235,7 +253,9 @@ export function Composer({ active: all, address }: ComposerProps) {
             (active
               ? `Adds to ${nameOf(active, tasks)}. ${agent.name} reads it after its current step.`
               : `Starts a new task ${project === null ? "with the session’s files" : `in ${project?.fullName ?? "the repository"}`}. You will own it.`))
-          : "No agent acts on this, unless you mention it."}
+          : canWork
+            ? "No agent acts on this, unless you mention it."
+            : "Everyone in the session sees this. Agents do not act on it."}
       </p>
     </form>
   );

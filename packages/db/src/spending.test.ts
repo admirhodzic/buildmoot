@@ -32,7 +32,7 @@ test("an encrypted key opens only with the same secret, for the same workspace, 
   assert.throws(() => db.createVault("c2hvcnQ="), /32 bytes/);
 });
 
-test("only owners change a workspace's key and limit, and nobody can read the key", async (t) => {
+test("only admins change a workspace's key and limit, and nobody can read the key", async (t) => {
   const { pool, drop } = await createTestDatabase();
   t.after(drop);
   await db.migrate(pool);
@@ -46,7 +46,7 @@ test("only owners change a workspace's key and limit, and nobody can read the ke
 
   for (const { actor } of [ben, eve]) {
     for (const attempt of [
-      () => db.requireOwner(pool, actor.id, workspaceId),
+      () => db.requireRole(pool, actor.id, workspaceId, "admin"),
       () =>
         db.saveKey(
           pool,
@@ -59,7 +59,10 @@ test("only owners change a workspace's key and limit, and nobody can read the ke
       () => db.removeKey(pool, actor.id, workspaceId, "anthropic"),
       () => db.setRunLimit(pool, actor.id, workspaceId, 10_000),
     ])
-      await assert.rejects(attempt, db.ProjectNotFound);
+      await assert.rejects(
+        attempt,
+        actor === ben.actor ? db.NotAllowed : db.ProjectNotFound,
+      );
   }
   await assert.rejects(read(eve), db.ProjectNotFound);
 

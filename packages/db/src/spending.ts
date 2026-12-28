@@ -2,6 +2,7 @@ import { createCipheriv, createDecipheriv, randomBytes } from "node:crypto";
 import type { Spending } from "@buildmoot/shared";
 import type { Pool, Transaction } from "./index.ts";
 import { ProjectNotFound } from "./projects.ts";
+import { requireRole } from "./roles.ts";
 
 const VERSION = 1;
 
@@ -42,19 +43,6 @@ export function createVault(secret: string | undefined): Vault | null {
   };
 }
 
-const OWNER =
-  "SELECT workspace_id FROM member WHERE workspace_id = $1 AND person_id = $2 AND role = 'owner'";
-
-/** Throws ProjectNotFound unless this person owns the workspace. */
-export async function requireOwner(
-  pool: Pool,
-  personId: string,
-  workspaceId: string,
-): Promise<void> {
-  const { rowCount } = await pool.query(OWNER, [workspaceId, personId]);
-  if (!rowCount) throw new ProjectNotFound();
-}
-
 export async function readSpending(
   pool: Pool,
   personId: string,
@@ -73,7 +61,7 @@ export async function readSpending(
   return rows[0];
 }
 
-/** Stores a workspace's key for a provider, in place of the one it had. Only for owners. */
+/** Stores a workspace's key for a provider, in place of the one it had. Only for admins. */
 export async function saveKey(
   pool: Pool | Transaction,
   vault: Vault,
@@ -82,9 +70,10 @@ export async function saveKey(
   provider: string,
   key: string,
 ): Promise<void> {
-  const { rowCount } = await pool.query(
+  await requireRole(pool, personId, workspaceId, "admin");
+  await pool.query(
     `INSERT INTO provider_key (workspace_id, provider, encrypted, hint, added_by)
-     SELECT workspace_id, $5, $3, $4, $2 FROM (${OWNER}) AS owned
+     VALUES ($1, $5, $3, $4, $2)
      ON CONFLICT (workspace_id, provider) DO UPDATE
      SET encrypted = excluded.encrypted, hint = excluded.hint, added_by = excluded.added_by, added_at = now()`,
     [
@@ -95,7 +84,6 @@ export async function saveKey(
       provider,
     ],
   );
-  if (!rowCount) throw new ProjectNotFound();
 }
 
 export async function removeKey(
@@ -104,25 +92,25 @@ export async function removeKey(
   workspaceId: string,
   provider: string,
 ): Promise<void> {
-  await requireOwner(pool, personId, workspaceId);
+  await requireRole(pool, personId, workspaceId, "admin");
   await pool.query(
-    `DELETE FROM provider_key WHERE provider = $3 AND workspace_id IN (${OWNER})`,
-    [workspaceId, personId, provider],
+    "DELETE FROM provider_key WHERE workspace_id = $1 AND provider = $2",
+    [workspaceId, provider],
   );
 }
 
-/** Changes what each new run may cost. Only for owners. */
+/** Changes what each new run may cost. Only for admins. */
 export async function setRunLimit(
   pool: Pool,
   personId: string,
   workspaceId: string,
   limit: number,
 ): Promise<void> {
-  const { rowCount } = await pool.query(
-    `UPDATE workspace SET run_limit_micros = $3 WHERE id IN (${OWNER})`,
-    [workspaceId, personId, limit],
-  );
-  if (!rowCount) throw new ProjectNotFound();
+  await requireRole(pool, personId, workspaceId, "admin");
+  await pool.query("UPDATE workspace SET run_limit_micros = $2 WHERE id = $1", [
+    workspaceId,
+    limit,
+  ]);
 }
 
 /** For runners. The key that this run's agent needs. Returns null if the workspace has none, and throws if this server cannot open it. */

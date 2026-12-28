@@ -1,6 +1,7 @@
 import type {
   LiveMessage,
   PresentPerson,
+  Role,
   SessionEvent,
 } from "@buildmoot/shared";
 
@@ -110,6 +111,8 @@ export interface LiveState {
   /** All of them from the first one, in order and without gaps. */
   events: SessionEvent[];
   present: PresentPerson[];
+  /** What this person may do now. Null until it is known. */
+  role: Role | null;
   /** False while the beginning of a long session is still arriving. */
   isLoaded: boolean;
   isConnected: boolean;
@@ -129,6 +132,7 @@ export function followSession({ connect, onChange, ...options }: LiveOptions) {
   let state: LiveState = {
     events: [],
     present: [],
+    role: null,
     isLoaded: false,
     isConnected: false,
   };
@@ -142,13 +146,13 @@ export function followSession({ connect, onChange, ...options }: LiveOptions) {
       if (state.isConnected) change({ isConnected: false });
     },
     onMessage: (data) => {
-      const { events, present, more } = JSON.parse(data) as LiveMessage;
+      const { events, present, role, more } = JSON.parse(data) as LiveMessage;
       const news = events.filter((e) => e.seq > last());
       // Something in between is missing, so ask again from the last one that is certain.
       if (news.some((e, i) => e.seq !== last() + 1 + i)) return false;
       change({
         events: news.length ? [...state.events, ...news] : state.events,
-        present,
+        ...{ present, role },
         isLoaded: state.isLoaded || !more,
         isConnected: true,
       });

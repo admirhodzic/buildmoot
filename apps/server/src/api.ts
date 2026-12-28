@@ -27,6 +27,8 @@ import {
   type ProjectSettings,
   type RepositoryChoices,
   type reportError,
+  type Role,
+  ROLES,
   type Spending,
   type SeenTask,
   type TaskFields,
@@ -45,12 +47,17 @@ declare module "fastify" {
 }
 
 const id = { type: "string", format: "uuid" };
+const role = { enum: [...ROLES] };
 const params = { type: "object", properties: { id } };
 const querystring = {
   type: "object",
   properties: {
     after: { type: "integer", minimum: 0, maximum: 2 ** 31 - 1, default: 0 },
   },
+};
+const personParams = {
+  type: "object",
+  properties: { id, githubId: { type: "integer" } },
 };
 const runParams = { type: "object", properties: { id, runId: id } };
 const findingParams = { type: "object", properties: { id, findingId: id } };
@@ -375,33 +382,40 @@ export function addApi(
       (request) => db.listPeople(pool, request.me!.id, request.params.id),
     );
 
-    api.post<{ Params: { id: string }; Body: { login: string } }>(
+    api.post<{ Params: { id: string }; Body: { login: string; role: Role } }>(
       "/api/workspaces/:id/people",
       {
         schema: {
           params,
-          body: body({ login: { type: "string", pattern: "^[\\w-]{1,100}$" } }),
+          body: body({
+            login: { type: "string", pattern: "^[\\w-]{1,100}$" },
+            role,
+          }),
         },
       },
       async (request, reply) => {
         const { me, params, body } = request;
-        await db.requireOwner(pool, me!.id, params.id); // before GitHub is asked
+        await db.requireRole(pool, me!.id, params.id, "admin"); // before GitHub is asked
         const account = await findAccount(github.apiUrl, body.login);
-        await db.invitePerson(pool, me!.id, params.id, account);
+        await db.invitePerson(pool, me!.id, params.id, account, body.role);
+        return reply.code(204).send();
+      },
+    );
+
+    api.put<{ Params: { id: string; githubId: number }; Body: { role: Role } }>(
+      "/api/workspaces/:id/people/:githubId",
+      { schema: { params: personParams, body: body({ role }) } },
+      async (request, reply) => {
+        const { id, githubId } = request.params;
+        const { role } = request.body;
+        await db.changeRole(pool, request.me!.id, id, githubId, role);
         return reply.code(204).send();
       },
     );
 
     api.delete<{ Params: { id: string; githubId: number } }>(
       "/api/workspaces/:id/people/:githubId",
-      {
-        schema: {
-          params: {
-            type: "object",
-            properties: { id, githubId: { type: "integer" } },
-          },
-        },
-      },
+      { schema: { params: personParams } },
       async (request, reply) => {
         const { id, githubId } = request.params;
         await db.removeMember(pool, request.me!.id, id, githubId);
@@ -543,7 +557,7 @@ export function addApi(
       { schema: { params, body: body({ ...modelSettings, key: apiKey }) } },
       async (request) => {
         const { me, params, body } = request;
-        await db.requireOwner(pool, me!.id, params.id); // before anything is sent anywhere
+        await db.requireRole(pool, me!.id, params.id, "admin"); // before anything is sent anywhere
         if (!vault) throw storedKeysOnly();
         const settings = tidyModel(body);
         await tryModel(settings, body.key);
@@ -623,7 +637,7 @@ export function addApi(
       },
       async (request, reply) => {
         const { me, params, body } = request;
-        await db.requireOwner(pool, me!.id, params.id); // before anything is sent to the provider
+        await db.requireRole(pool, me!.id, params.id, "admin"); // before anything is sent to the provider
         if (!vault)
           return reply.code(503).send({
             error: "This server is not set up to store keys yet",
@@ -891,10 +905,25 @@ export function addApi(
       },
     );
 
+    api.post<{
+      Params: { id: string; runId: string };
+      Body: { key: string; to: string };
+    }>(
+      "/api/sessions/:id/runs/:runId/hand-over",
+      { schema: { params: runParams, body: body({ key, to: id }) } },
+      (request) => {
+        const { key, to } = request.body;
+        const command = commandOf(request, key);
+        return db.handOverRun(pool, command, request.params.runId, to);
+      },
+    );
+
     addFiles(api);
 
     for (const [action, act] of [
       ["stop", db.stopRun],
+      ["lock", db.lockRun],
+      ["unlock", db.unlockRun],
       ["retry", db.retryRun],
       ["approve", db.approveWork],
       ["withdraw", db.withdrawApproval],

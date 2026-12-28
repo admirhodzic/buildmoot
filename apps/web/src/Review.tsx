@@ -15,7 +15,7 @@ interface ReviewProps {
 
 /** Where a person approves finished work or sends it back. */
 export function Review({ task, run, stage }: ReviewProps) {
-  const { details, conversation, send } = useSession();
+  const { details, conversation, send, canWork } = useSession();
   const { agent: name, runId, merge, reviewedBy } = run;
   const asks = run.end?.asks === true;
   // Whoever has the task now gets it back.
@@ -47,11 +47,13 @@ export function Review({ task, run, stage }: ReviewProps) {
               ? "This could not be merged"
               : asks
                 ? `${name} has a question`
-                : `${name} finished. Your review is next.`}
+                : canWork
+                  ? `${name} finished. Your review is next.`
+                  : `${name} finished. Someone has to review this.`}
       </h3>
       {merge?.result === "problem" && <p role="alert">{merge.problem}</p>}
       {merge?.result === "checks" && <CheckOutput output={merge.output} />}
-      {merge?.result === "conflict" && (
+      {merge?.result === "conflict" && canWork && (
         <p>
           Send it back, and {next} resolves the conflict in{" "}
           {merge.files.join(", ")}.
@@ -74,7 +76,7 @@ export function Review({ task, run, stage }: ReviewProps) {
                   ? `${review.agent}’s review ${review.end?.status === "failed" ? "failed" : "was stopped"}.`
                   : review.findings.length
                     ? `${review.agent} found ${plural(review.findings.length, "problem")}`
-                    : `${review.agent} found no problems. The decision is still yours.`}
+                    : `${review.agent} found no problems. ${canWork ? "The decision is still yours." : "A person decides now."}`}
             </span>
           </p>
           {review.end?.problem && <p role="alert">{review.end.problem}</p>}
@@ -106,7 +108,7 @@ export function Review({ task, run, stage }: ReviewProps) {
         </ul>
       )}
 
-      {isWriting && (
+      {canWork && isWriting && (
         <label>
           {asks ? "Your answer" : "What should be different?"}
           {chosen.length > 0 && (
@@ -124,59 +126,61 @@ export function Review({ task, run, stage }: ReviewProps) {
           />
         </label>
       )}
-      <div className="buttons">
-        {isWriting ? (
-          <Action
-            icon="send"
-            look="primary"
-            disabled={!text.trim() && !chosen.length}
-            onClick={() =>
-              send(`runs/${runId}/revise`, {
-                text,
-                findings: chosen.map((f) => f.id),
-              })
-            }
-          >
-            {asks ? `Answer ${next}` : `Send back to ${next}`}
-          </Action>
-        ) : (
-          <Action
-            icon="check"
-            look={chosen.length ? "plain" : "primary"}
-            disabled={stage === "conflict"}
-            onClick={() => send(`runs/${runId}/approve`)}
-          >
-            {files ? "Approve and merge" : "Accept as done"}
-          </Action>
-        )}
-        {isWriting ? (
-          <>
-            {asks ? (
-              <Action onClick={() => send(`runs/${runId}/approve`)}>
-                {files ? "Approve as it is" : "Accept as done"}
-              </Action>
-            ) : (
-              <Action look="ghost" onClick={() => setWriting(false)}>
-                Cancel
-              </Action>
-            )}
-          </>
-        ) : (
-          <Action
-            icon="undo"
-            look={chosen.length ? "primary" : "plain"}
-            onClick={() => setWriting(true)}
-          >
-            Send back
-            {chosen.length > 0 && ` with ${plural(chosen.length, "problem")}`}
-          </Action>
-        )}
-        {files > 0 && !isReviewing && !isWriting && (
-          <Action look="ghost" onClick={() => send(`runs/${runId}/review`)}>
-            {review ? "Review again" : "Ask for a review"}
-          </Action>
-        )}
-      </div>
+      {canWork && (
+        <div className="buttons">
+          {isWriting ? (
+            <Action
+              icon="send"
+              look="primary"
+              disabled={!text.trim() && !chosen.length}
+              onClick={() =>
+                send(`runs/${runId}/revise`, {
+                  text,
+                  findings: chosen.map((f) => f.id),
+                })
+              }
+            >
+              {asks ? `Answer ${next}` : `Send back to ${next}`}
+            </Action>
+          ) : (
+            <Action
+              icon="check"
+              look={chosen.length ? "plain" : "primary"}
+              disabled={stage === "conflict"}
+              onClick={() => send(`runs/${runId}/approve`)}
+            >
+              {files ? "Approve and merge" : "Accept as done"}
+            </Action>
+          )}
+          {isWriting ? (
+            <>
+              {asks ? (
+                <Action onClick={() => send(`runs/${runId}/approve`)}>
+                  {files ? "Approve as it is" : "Accept as done"}
+                </Action>
+              ) : (
+                <Action look="ghost" onClick={() => setWriting(false)}>
+                  Cancel
+                </Action>
+              )}
+            </>
+          ) : (
+            <Action
+              icon="undo"
+              look={chosen.length ? "primary" : "plain"}
+              onClick={() => setWriting(true)}
+            >
+              Send back
+              {chosen.length > 0 && ` with ${plural(chosen.length, "problem")}`}
+            </Action>
+          )}
+          {files > 0 && !isReviewing && !isWriting && (
+            <Action look="ghost" onClick={() => send(`runs/${runId}/review`)}>
+              {review ? "Review again" : "Ask for a review"}
+            </Action>
+          )}
+        </div>
+      )}
     </div>
   );
 }
@@ -188,19 +192,21 @@ interface FindingRowProps {
   onChoose: (isChosen: boolean) => void;
 }
 function FindingRow({ finding, isChosen, onChoose }: FindingRowProps) {
-  const { send } = useSession();
+  const { send, canWork } = useSession();
   const { id, file, line, text, state } = finding;
   const label = useId();
   const isOpen = state === "open";
   return (
     <li data-state={state}>
-      <input
-        type="checkbox"
-        aria-labelledby={label}
-        checked={isOpen && isChosen}
-        disabled={!isOpen}
-        onChange={(e) => onChoose(e.target.checked)}
-      />
+      {canWork && (
+        <input
+          type="checkbox"
+          aria-labelledby={label}
+          checked={isOpen && isChosen}
+          disabled={!isOpen}
+          onChange={(e) => onChoose(e.target.checked)}
+        />
+      )}
       <div id={label}>
         <code>
           {file}
@@ -208,7 +214,7 @@ function FindingRow({ finding, isChosen, onChoose }: FindingRowProps) {
         </code>
         <AgentText text={text} />
       </div>
-      {isOpen ? (
+      {isOpen && !canWork ? null : isOpen ? (
         <Action
           look="ghost"
           title="Nobody has to do anything about this"

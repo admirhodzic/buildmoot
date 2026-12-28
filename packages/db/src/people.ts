@@ -5,9 +5,10 @@ import {
   type Role,
   type WorkspacePerson,
 } from "@buildmoot/shared";
-import { addAgent } from "./agents.ts";
+import { addAgent, SettingsProblem } from "./agents.ts";
 import { transaction, type Pool, type Transaction } from "./index.ts";
-import { requireOwner } from "./spending.ts";
+import { ProjectNotFound } from "./projects.ts";
+import { requireRole } from "./roles.ts";
 
 export interface GitHubAccount {
   id: number;
@@ -86,11 +87,15 @@ async function findWorkspace(
   return rows[0]?.id;
 }
 
-/** Invites someone, creating the workspace if it is new. The first person in a workspace owns it. */
+/**
+ * Invites someone, creating the workspace if it is new. Without an admin, the workspace gets
+ * this person as one. Someone who is in it already keeps their role.
+ */
 export function invite(
   pool: Pool,
   workspace: string,
   account: GitHubAccount,
+  role: Role = "editor",
 ): Promise<{ role: Role; created: boolean }> {
   return transaction(pool, async (client) => {
     await client.query("SELECT pg_advisory_xact_lock(7203452)"); // one invitation at a time
@@ -104,8 +109,13 @@ export function invite(
       id = rows[0]!.id;
       for (const agent of FIRST_AGENTS) await addAgent(client, id, agent);
     }
-    const role = await letIn(client, id, account, created ? "owner" : "member");
-    return { role, created };
+    const { rowCount: admins } = await client.query(
+      `SELECT FROM member WHERE workspace_id = $1 AND role = 'admin'
+       UNION ALL SELECT FROM invite WHERE workspace_id = $1 AND role = 'admin'`,
+      [id],
+    );
+    const given = await letIn(client, id, account, admins ? role : "admin");
+    return { role: given, created };
   });
 }
 
@@ -152,41 +162,110 @@ export async function listPeople(
   return rows;
 }
 
-/** Lets someone into a workspace, and so into all of its sessions. Only for owners. */
+/** Lets someone into a workspace, and so into all of its sessions. Only for admins. */
 export async function invitePerson(
   pool: Pool,
-  ownerId: string,
+  adminId: string,
   workspaceId: string,
   account: GitHubAccount,
+  role: Role,
 ): Promise<void> {
-  await requireOwner(pool, ownerId, workspaceId);
+  await requireRole(pool, adminId, workspaceId, "admin");
   await transaction(pool, (client) =>
-    letIn(client, workspaceId, account, "member"),
+    letIn(client, workspaceId, account, role),
   );
 }
 
-/** Withdraws an invitation or a membership. Only for owners, who cannot be removed this way. */
-export async function removeMember(
-  pool: Pool,
-  ownerId: string,
+/** Makes everyone else who changes roles or removes people wait, so that two admins cannot remove each other. */
+const lockPeople = (client: Transaction, workspaceId: string) =>
+  client.query("SELECT FROM workspace WHERE id = $1 FOR NO KEY UPDATE", [
+    workspaceId,
+  ]);
+
+/** Throws if nobody but this person could manage the workspace. */
+async function checkLastAdmin(
+  client: Transaction,
   workspaceId: string,
   githubId: number,
 ): Promise<void> {
-  await requireOwner(pool, ownerId, workspaceId);
-  await transaction(pool, async (client) => {
-    await client.query(
-      "DELETE FROM invite WHERE workspace_id = $1 AND github_id = $2 AND role = 'member'",
-      [workspaceId, githubId],
+  const { rows } = await client.query<{ login: string; github_id: string }>(
+    `SELECT login, github_id FROM member JOIN person ON person.id = person_id
+     WHERE workspace_id = $1 AND role = 'admin' LIMIT 2`,
+    [workspaceId],
+  );
+  if (rows.length === 1 && Number(rows[0]!.github_id) === githubId)
+    throw new SettingsProblem(
+      `${rows[0]!.login} is the only admin. Make someone else an admin first.`,
     );
-    await client.query(
-      `DELETE FROM member USING person WHERE person.id = person_id AND workspace_id = $1
-         AND github_id = $2 AND role = 'member'`,
-      [workspaceId, githubId],
+}
+
+/** Pages that are open notice at once that someone's role is another one. */
+const tellEveryone = (client: Transaction) =>
+  client.query("SELECT pg_notify('session', '')");
+
+/** Gives a member or an invited person another role. Only for admins, and one of them always stays. */
+export function changeRole(
+  pool: Pool,
+  adminId: string,
+  workspaceId: string,
+  githubId: number,
+  role: Role,
+): Promise<void> {
+  return transaction(pool, async (client) => {
+    await lockPeople(client, workspaceId);
+    await requireRole(client, adminId, workspaceId, "admin");
+    if (role !== "admin") await checkLastAdmin(client, workspaceId, githubId);
+    const values = [workspaceId, githubId, role];
+    const invited = await client.query(
+      "UPDATE invite SET role = $3 WHERE workspace_id = $1 AND github_id = $2",
+      values,
     );
+    const member = await client.query(
+      `UPDATE member SET role = $3 FROM person
+       WHERE person.id = person_id AND workspace_id = $1 AND github_id = $2`,
+      values,
+    );
+    if (!invited.rowCount && !member.rowCount) throw new ProjectNotFound();
+    await tellEveryone(client);
   });
 }
 
-/** Withdraws an invitation or a membership. It takes effect on the person's next request. */
+async function remove(
+  client: Transaction,
+  workspaceId: string,
+  githubId: number,
+): Promise<boolean> {
+  const invited = await client.query(
+    "DELETE FROM invite WHERE workspace_id = $1 AND github_id = $2",
+    [workspaceId, githubId],
+  );
+  const member = await client.query(
+    "DELETE FROM member USING person WHERE person.id = person_id AND workspace_id = $1 AND github_id = $2",
+    [workspaceId, githubId],
+  );
+  await tellEveryone(client);
+  return Boolean(invited.rowCount || member.rowCount);
+}
+
+/** Withdraws an invitation or a membership. Only for admins, and one of them always stays. */
+export function removeMember(
+  pool: Pool,
+  adminId: string,
+  workspaceId: string,
+  githubId: number,
+): Promise<void> {
+  return transaction(pool, async (client) => {
+    await lockPeople(client, workspaceId);
+    await requireRole(client, adminId, workspaceId, "admin");
+    await checkLastAdmin(client, workspaceId, githubId);
+    await remove(client, workspaceId, githubId);
+  });
+}
+
+/**
+ * The same for whoever runs the server. The only admin can go too if nobody else is left, and then the
+ * next person who is invited is the admin.
+ */
 export function removePerson(
   pool: Pool,
   workspace: string,
@@ -195,14 +274,13 @@ export function removePerson(
   return transaction(pool, async (client) => {
     const id = await findWorkspace(client, workspace);
     if (!id) throw new Error(`There is no workspace called "${workspace}"`);
-    const invited = await client.query(
-      "DELETE FROM invite WHERE workspace_id = $1 AND github_id = $2",
+    await lockPeople(client, id);
+    const others = await client.query(
+      `SELECT FROM member JOIN person ON person.id = person_id WHERE workspace_id = $1 AND github_id <> $2
+       UNION ALL SELECT FROM invite WHERE workspace_id = $1 AND github_id <> $2`,
       [id, githubId],
     );
-    const member = await client.query(
-      "DELETE FROM member USING person WHERE person.id = person_id AND workspace_id = $1 AND github_id = $2",
-      [id, githubId],
-    );
-    return Boolean(invited.rowCount || member.rowCount);
+    if (others.rowCount) await checkLastAdmin(client, id, githubId);
+    return remove(client, id, githubId);
   });
 }

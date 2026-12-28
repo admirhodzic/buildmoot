@@ -13,9 +13,11 @@ import {
   FileProblem,
   KeyMissing,
   KeyReused,
+  NotAllowed,
   ProjectNotFound,
   RunActive,
   RunClosed,
+  RunLocked,
   RunNotFound,
   SessionExists,
   SessionNotFound,
@@ -87,8 +89,11 @@ export function createApp(
         error: `${error.agent} is ending this run, so it did not get your message. Send it again in a moment.`,
       });
     }
+    if (error instanceof NotAllowed)
+      return reply.code(403).send({ error: error.message });
     if (
       error instanceof AgentUnavailable ||
+      error instanceof RunLocked ||
       error instanceof SettingsProblem ||
       error instanceof CannotDelete ||
       error instanceof CannotPublish ||

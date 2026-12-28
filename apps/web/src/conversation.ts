@@ -36,6 +36,10 @@ export interface Run extends Omit<
   /** The id of the person who asked for it. */
   by: string;
   at: string;
+  /** The id of the person who owns it now. */
+  owner: string;
+  /** Whether only the owner can steer it. */
+  isLocked: boolean;
   /** The name of the agent that does it. */
   agent: string;
   /** Null for runs from before there were several agents. */
@@ -137,8 +141,13 @@ export interface Note {
     | "approved"
     | "withdrawn"
     | "pull request"
+    | "locked"
+    | "unlocked"
+    | "handed over"
     | Payload<"merge.finished">["result"];
   merge?: Payload<"merge.finished">;
+  /** Who owns the run after it was handed over. */
+  to?: string;
 }
 /** Someone gave the session another name. */
 export interface Renamed {
@@ -252,6 +261,7 @@ export function toConversation(events: SessionEvent[]): Conversation {
         ...payload,
         agent: payload.agent?.name ?? FIRST_AGENT.name,
         agentId: payload.agent?.id ?? null,
+        ...{ owner: actor.id, isLocked: false },
         ...{ isTaken: false, hasStarted: false, made: [] },
         stopping: false,
         cost: 0,
@@ -329,6 +339,14 @@ export function toConversation(events: SessionEvent[]): Conversation {
       const by = actor.type === "person" ? actor.id : undefined;
       items.push({ kind: "note", ...about, by, run, what, ...news });
     };
+    if (type === "run.locked" || type === "run.unlocked") {
+      run.isLocked = type === "run.locked";
+      note(run.isLocked ? "locked" : "unlocked");
+    }
+    if (type === "run.handed_over") {
+      run.owner = payload.to;
+      note("handed over", { to: payload.to });
+    }
     if (type === "work.approved") {
       run.approval = { by: actor.id, at: createdAt, isMerging: false };
       run.merge = undefined;

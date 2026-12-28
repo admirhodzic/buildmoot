@@ -1,6 +1,5 @@
 import type { Agent } from "./agents.ts";
-
-export type Role = "owner" | "member";
+import type { Role } from "./roles.ts";
 
 export interface Workspace {
   id: string;
@@ -37,6 +36,8 @@ export interface SessionDetails extends Pick<
   people: Record<string, string>;
   /** The ids of those who are in the workspace now. */
   members: string[];
+  /** Those of them whose role lets them own a run. */
+  editors: string[];
   /** The agents of the workspace, oldest first. */
   agents: Agent[];
   /** The names of those that were removed, by their id. */

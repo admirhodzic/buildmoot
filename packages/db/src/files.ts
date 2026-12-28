@@ -9,6 +9,7 @@ import {
   type Actor,
   type EventPayloads,
   type FileRef,
+  type Role,
 } from "@buildmoot/shared";
 import {
   clean,
@@ -17,6 +18,7 @@ import {
   type Request,
 } from "./events.ts";
 import { transaction, type Pool, type Transaction } from "./index.ts";
+import { checkRole } from "./roles.ts";
 import { addUpdate, contentOf, newText, readLines, updateTo } from "./texts.ts";
 
 /** There is no such file in this session, or it was removed. */
@@ -316,7 +318,8 @@ export function commentOnFile(
   text: string,
 ): Promise<{ commentId: string }> {
   const input = { fileId, version, quote, text };
-  const command = { ...request, name: "commentOnFile", input };
+  const needs = "viewer" as const;
+  const command = { ...request, name: "commentOnFile", input, needs };
   return runCommand(pool, command, async ({ client, append }) => {
     const file = await find(client, request.sessionId, fileId);
     if (version > file.version) throw new FileNotFound();
@@ -403,12 +406,13 @@ export function typeInFile(
   update: Buffer,
 ): Promise<void> {
   return transaction(pool, async (client) => {
-    const { rows } = await client.query<File>(
-      `SELECT f.* FROM ${MINE} AND f.is_text AND NOT f.removed FOR UPDATE OF f`,
+    const { rows } = await client.query<File & { role: Role }>(
+      `SELECT f.*, m.role FROM ${MINE} AND f.is_text AND NOT f.removed FOR UPDATE OF f`,
       [personId, sessionId, fileId],
     );
     const file = rows[0];
     if (!file) throw new FileNotFound();
+    checkRole(file.role, "editor");
     const next = addUpdate(file.state!, update);
     if (!next)
       throw new FileProblem("This change cannot be read. Reload the page.");

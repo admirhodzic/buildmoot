@@ -11,6 +11,7 @@ export * from "./people.ts";
 export * from "./projects.ts";
 export * from "./publications.ts";
 export * from "./reviews.ts";
+export * from "./roles.ts";
 export * from "./runs.ts";
 export * from "./spending.ts";
 export * from "./tasks.ts";

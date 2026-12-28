@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import {
   aKeyOf,
+  hasRole,
   type Agent,
   type Project,
   type SessionSummary,
@@ -28,6 +29,7 @@ interface SessionsProps {
 
 /** A form that starts a session, and the workspace's sessions. */
 export function Sessions({ workspace, sessions }: SessionsProps) {
+  const canWork = hasRole(workspace.role, "editor");
   const path = `/api/workspaces/${workspace.id}/sessions`;
   // Kept until it works, so that trying again does not make a second session.
   const attempt = useRef({ request: "", sessionId: "" });
@@ -61,9 +63,9 @@ export function Sessions({ workspace, sessions }: SessionsProps) {
   return (
     <main className="content">
       <PageHeader>
-        <h1>New session</h1>
+        <h1>{canWork ? "New session" : "Sessions"}</h1>
       </PageHeader>
-      <NewSession workspace={workspace} onStart={start} />
+      {canWork && <NewSession workspace={workspace} onStart={start} />}
       <section>
         <h2>Sessions in {workspace.name}</h2>
         {sessions?.length === 0 && (
@@ -245,7 +247,7 @@ function NewSession({ workspace, onStart }: NewSessionProps) {
     <>
       {(needs.needsRepository || needs.needsKey) && (
         <Setup
-          isOwner={workspace.role === "owner"}
+          isAdmin={workspace.role === "admin"}
           hasRepository={!needs.needsRepository}
           hasKey={!needs.needsKey}
         />
@@ -336,12 +338,12 @@ function NewSession({ workspace, onStart }: NewSessionProps) {
 }
 
 interface SetupProps {
-  isOwner: boolean;
+  isAdmin: boolean;
   hasRepository: boolean;
   hasKey: boolean;
 }
 /** What a new workspace still needs before agents can work. */
-function Setup({ isOwner, hasRepository, hasKey }: SetupProps) {
+function Setup({ isAdmin, hasRepository, hasKey }: SetupProps) {
   const steps = [
     ["Add an API key, such as Anthropic’s or OpenAI’s", hasKey, "models"],
     [
@@ -358,7 +360,7 @@ function Setup({ isOwner, hasRepository, hasKey }: SetupProps) {
         {steps.map(([name, isDone, part]) => (
           <li key={part} data-done={isDone}>
             <Icon name={isDone ? "check" : "next"} />
-            {isDone || !isOwner ? (
+            {isDone || !isAdmin ? (
               <span>
                 {name}
                 {isDone && <span className="help"> Done</span>}
@@ -369,7 +371,7 @@ function Setup({ isOwner, hasRepository, hasKey }: SetupProps) {
           </li>
         ))}
       </ol>
-      {!isOwner && <p className="help">An owner of the workspace does this.</p>}
+      {!isAdmin && <p className="help">An admin of the workspace does this.</p>}
     </section>
   );
 }

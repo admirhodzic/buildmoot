@@ -13,14 +13,14 @@ import { api, messageOf } from "./api.ts";
 import { OpenModels } from "./Models.tsx";
 import { Action, confirmed, Pill } from "./ui.tsx";
 
-/** The workspace's keys for its agents' models, and what each run may cost. Only owners can change them. */
+/** The workspace's keys for its agents' models, and what each run may cost. Only admins can change them. */
 export function SpendingSettings({ workspace }: { workspace: Workspace }) {
   const [spending, setSpending] = useState<Spending | null>(null);
   const [problem, setProblem] = useState("");
   const [busy, setBusy] = useState(false);
   const [limit, setLimit] = useState<string | null>(null); // null until someone edits it
   const path = `/api/workspaces/${workspace.id}`;
-  const isOwner = workspace.role === "owner";
+  const isAdmin = workspace.role === "admin";
 
   const load = useCallback(
     () =>
@@ -62,20 +62,20 @@ export function SpendingSettings({ workspace }: { workspace: Workspace }) {
             key={id}
             provider={provider}
             saved={spending.keys.find((k) => k.provider === id)}
-            isOwner={isOwner}
-            canSave={isOwner && spending.canStoreKeys}
+            isAdmin={isAdmin}
+            canSave={isAdmin && spending.canStoreKeys}
             busy={busy}
             onSave={(key) => act("PUT", `keys/${id}`, { key })}
             onRemove={() => void act("DELETE", `keys/${id}`)}
           />
         ))}
-        {isOwner && !spending.canStoreKeys && (
+        {isAdmin && !spending.canStoreKeys && (
           <p>
             This server cannot store keys yet. Whoever runs it needs to set{" "}
             <code>KEY_ENCRYPTION_KEY</code>.
           </p>
         )}
-        {isOwner ? (
+        {isAdmin ? (
           <form className="inline" onSubmit={saveLimit}>
             <label>
               Limit for each run, in US dollars
@@ -114,7 +114,7 @@ export function SpendingSettings({ workspace }: { workspace: Workspace }) {
 interface ProviderKeyProps {
   provider: Provider;
   saved: Spending["keys"][number] | undefined;
-  isOwner: boolean;
+  isAdmin: boolean;
   canSave: boolean;
   busy: boolean;
   /** Resolves to whether it worked. */
@@ -123,7 +123,7 @@ interface ProviderKeyProps {
 }
 
 function ProviderKey(props: ProviderKeyProps) {
-  const { provider, saved, isOwner, canSave, busy, onSave, onRemove } = props;
+  const { provider, saved, isAdmin, canSave, busy, onSave, onRemove } = props;
   const { name, keyStart } = provider;
   const [key, setKey] = useState("");
   const save = async (e: FormEvent) => {
@@ -143,7 +143,7 @@ function ProviderKey(props: ProviderKeyProps) {
             <Pill>No key yet</Pill>
           )}
         </span>
-        {isOwner && saved && (
+        {isAdmin && saved && (
           <Action
             look="ghost"
             disabled={busy}

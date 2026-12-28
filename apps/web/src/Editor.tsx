@@ -107,11 +107,12 @@ interface EditorProps {
   onSelect: (text: string) => void;
   /** Where to tell the editor that others moved. */
   onMoved: (listener: () => void) => () => void;
+  isReadOnly: boolean;
 }
 
 /** Where people write a text together. */
 export function Editor(props: EditorProps) {
-  const { live, label, nameOf, onSelect, onMoved } = props;
+  const { live, label, nameOf, onSelect, onMoved, isReadOnly } = props;
   const box = useRef<HTMLDivElement>(null);
   const latest = useRef({ nameOf, onSelect });
   latest.current = { nameOf, onSelect };
@@ -142,12 +143,17 @@ export function Editor(props: EditorProps) {
           ]),
           yCollab(live.text, null),
           otherCursors(live, (id) => latest.current.nameOf(id)),
+          EditorState.readOnly.of(isReadOnly),
           EditorView.lineWrapping,
           EditorView.contentAttributes.of({
             ...{ "aria-label": label, spellcheck: "true" },
           }),
           EditorView.updateListener.of(report),
-          placeholder("Write here. Others see it at once."),
+          placeholder(
+            isReadOnly
+              ? "This document is empty."
+              : "Write here. Others see it at once.",
+          ),
           theme,
         ],
       }),
@@ -159,6 +165,6 @@ export function Editor(props: EditorProps) {
       quiet();
       view.destroy();
     };
-  }, [live]);
+  }, [live, isReadOnly]);
   return <div className="editor" ref={box} />;
 }

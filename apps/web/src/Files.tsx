@@ -249,7 +249,7 @@ export function FileChips({ files }: { files: FileRef[] }) {
 
 /** Everything that people and agents put into the session. */
 export function Files() {
-  const { details, files, nameOf, fail } = useSession();
+  const { details, files, nameOf, fail, canWork } = useSession();
   const all = [...files.values()].filter((f) => !f.removedBy);
   const box = useRef<HTMLDivElement>(null);
   const add = async (list: Iterable<File>) => {
@@ -266,16 +266,16 @@ export function Files() {
       }
     }
   };
-  useDrop(box, ".panel-body", add);
+  useDrop(box, ".panel-body", canWork ? add : () => {});
   return (
     <div className="stack" ref={box}>
       {all.length === 0 && (
         <div className="empty">
           <h2>No files yet</h2>
           <p>
-            Ask an agent for a document, or add files of your own. Everyone in
-            the session can read, edit and download them, and agents can use
-            them.
+            {canWork
+              ? "Ask an agent for a document, or add files of your own. Everyone in the session can read and download them, and agents can use them."
+              : "Documents and other files of this session will be listed here."}
           </p>
         </div>
       )}
@@ -313,12 +313,14 @@ export function Files() {
           })}
         </ul>
       )}
-      <div className="buttons">
-        <FilePicker label="Add files from your computer" onFiles={add}>
-          Add files
-        </FilePicker>
-        <NewDocument onAdd={(file) => add([file])} />
-      </div>
+      {canWork && (
+        <div className="buttons">
+          <FilePicker label="Add files from your computer" onFiles={add}>
+            Add files
+          </FilePicker>
+          <NewDocument onAdd={(file) => add([file])} />
+        </div>
+      )}
     </div>
   );
 }

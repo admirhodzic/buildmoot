@@ -1,4 +1,6 @@
 import {
+  hasRole,
+  onlyFor,
   taskFrom,
   type ChangeCount,
   type Actor,
@@ -22,6 +24,7 @@ import { transaction, type Pool, type Transaction } from "./index.ts";
 import { ProjectNotFound, type CheckoutJob } from "./projects.ts";
 import { findWork, withdrawApprovals } from "./merges.ts";
 import { OPEN_MODEL } from "./models.ts";
+import { mayWork, roleIn } from "./roles.ts";
 import { addReview, saveFindings } from "./reviews.ts";
 import {
   addPlan,
@@ -43,6 +46,8 @@ export class RunClosed extends Error {
     this.agent = agent;
   }
 }
+/** Someone else owns this run and has locked it, in words for people. */
+export class RunLocked extends Error {}
 /** The workspace has no key for the agent's model yet. */
 export class KeyMissing extends Error {
   provider: string;
@@ -146,7 +151,7 @@ export async function addRun(
     );
   if (rows[0].paused)
     throw new AgentUnavailable(
-      `${name} is paused, so it takes no new work. An owner can resume it.`,
+      `${name} is paused, so it takes no new work. An admin can resume it.`,
     );
   // Its run would become the newest on the task, without the work that is there already.
   if (rows[0].read_only && revises)
@@ -184,8 +189,8 @@ export async function addRun(
   );
   await client.query(
     `INSERT INTO run (id, session_id, project_id, task, retry_of, request_seq, limit_micros,
-       agent_id, agent_name, agent_kind, provider, model, instructions, read_only, task_id, revises, feedback, reviews, without_repository)
-     SELECT $1, $2, $3, $4, $5, $6, $7, id, name, kind, provider, model, instructions, read_only, $9, $10, $11, $12, $13
+       agent_id, agent_name, agent_kind, provider, model, instructions, read_only, task_id, revises, feedback, reviews, without_repository, owner_id)
+     SELECT $1, $2, $3, $4, $5, $6, $7, id, name, kind, provider, model, instructions, read_only, $9, $10, $11, $12, $13, $14
      FROM agent WHERE id = $8`,
     [
       runId,
@@ -198,6 +203,7 @@ export async function addRun(
       agent.id,
       taskId,
       ...[revises, feedback && clean(feedback), reviews, withoutRepository],
+      actor.id,
     ],
   );
   return { runId };
@@ -267,6 +273,91 @@ export function retryRun(
   });
 }
 
+interface OwnedRun {
+  owner_id: string | null;
+  locked: boolean;
+}
+const isLockedFor = ({ locked, owner_id }: OwnedRun, { id }: Actor) =>
+  locked && owner_id !== id;
+
+/** Finds a run that has not ended, for someone who wants to decide who can steer it. */
+async function findOwned(
+  { client, role }: CommandContext,
+  { sessionId, actor }: Request,
+  runId: string,
+  isForAdmins: boolean,
+): Promise<OwnedRun> {
+  const { rows } = await client.query<
+    OwnedRun & { status: string; agent_name: string; login: string | null }
+  >(
+    `SELECT owner_id, locked, status, agent_name, (SELECT login FROM person WHERE id = owner_id) AS login
+     FROM run WHERE id = $1 AND session_id = $2 FOR UPDATE`,
+    [runId, sessionId],
+  );
+  const run = rows[0];
+  if (!run) throw new RunNotFound();
+  if (!["queued", "running"].includes(run.status))
+    throw new RunLocked("This run has ended.");
+  const isAdmin = role !== null && hasRole(role, "admin");
+  if (run.owner_id !== actor.id && !(isForAdmins && isAdmin))
+    throw new RunLocked(
+      `${run.login ?? "Someone else"} owns this run, so only ${run.login ?? "its owner"}${isForAdmins ? " and admins" : ""} can do this.`,
+    );
+  return run;
+}
+
+/**
+ * While a run is locked, only its owner can write to its agent and stop it. Admins can unlock it too,
+ * because the owner may be away.
+ */
+export function lockRun(
+  pool: Pool,
+  request: Request,
+  runId: string,
+  locked = true,
+): Promise<object> {
+  const name = locked ? "lockRun" : "unlockRun";
+  const command = { ...request, name, input: { runId } };
+  return runCommand(pool, command, async (context) => {
+    const run = await findOwned(context, request, runId, !locked);
+    if (run.locked === locked) return {};
+    await context.client.query("UPDATE run SET locked = $2 WHERE id = $1", [
+      runId,
+      locked,
+    ]);
+    await context.append(locked ? "run.locked" : "run.unlocked", { runId });
+    return {};
+  });
+}
+export const unlockRun = (pool: Pool, request: Request, runId: string) =>
+  lockRun(pool, request, runId, false);
+
+/** Its owner or an admin gives a run to someone else. It stays locked if it was. */
+export function handOverRun(
+  pool: Pool,
+  request: Request,
+  runId: string,
+  to: string,
+): Promise<object> {
+  const command = { ...request, name: "handOverRun", input: { runId, to } };
+  return runCommand(pool, command, async (context) => {
+    const { client, append } = context;
+    const run = await findOwned(context, request, runId, true);
+    if (run.owner_id === to) return {};
+    const role = await roleIn(client, to, request.sessionId);
+    if (!role)
+      throw new RunLocked("This person is not in the workspace any more.");
+    if (!hasRole(role, "editor"))
+      throw new RunLocked(onlyFor("editor", "own a run"));
+    await client.query("UPDATE run SET owner_id = $2 WHERE id = $1", [
+      runId,
+      to,
+    ]);
+    await append("run.handed_over", { runId, to });
+    return {};
+  });
+}
+
 /** Stops a run at once if no runner has it yet. Otherwise its runner stops it. */
 export function stopRun(
   pool: Pool,
@@ -276,32 +367,39 @@ export function stopRun(
   const command = { ...request, name: "stopRun", input: { runId } };
   return runCommand(pool, command, async (context) => {
     const { rows } = await context.client.query<StoppableRun>(
-      `SELECT id, status, stop_requested FROM run WHERE id = $1 AND session_id = $2 FOR UPDATE`,
+      `SELECT id, status, stop_requested, owner_id, locked FROM run WHERE id = $1 AND session_id = $2 FOR UPDATE`,
       [runId, request.sessionId],
     );
     if (!rows[0]) throw new RunNotFound();
+    const isOver = !["queued", "running"].includes(rows[0].status);
+    if (!isOver && isLockedFor(rows[0], request.actor))
+      throw new RunLocked(LOCKED);
     await stop(context, rows[0]);
     return {}; // stopping a run that has ended is not a mistake
   });
 }
 
-/** Stops every run of a session. Nothing starts or joins by itself any more, so approvals are taken back. */
+/** Stops every run of a session, except those that others have locked. Nothing starts or joins by itself any more, so approvals are taken back. */
 export function stopAllRuns(pool: Pool, request: Request): Promise<object> {
   const command = { ...request, name: "stopAllRuns", input: {} };
   return runCommand(pool, command, async (context) => {
     await cancelStarts(context, request.sessionId);
     await withdrawApprovals(context, request.sessionId);
     const { rows } = await context.client.query<StoppableRun>(
-      `SELECT id, status, stop_requested FROM run
+      `SELECT id, status, stop_requested, owner_id, locked FROM run
        WHERE session_id = $1 AND status IN ('queued', 'running') ORDER BY request_seq FOR UPDATE`,
       [request.sessionId],
     );
-    for (const run of rows) await stop(context, run);
+    for (const run of rows)
+      if (!isLockedFor(run, request.actor)) await stop(context, run);
     return {};
   });
 }
 
-interface StoppableRun {
+const LOCKED =
+  "The owner of this run has locked it, so nobody else can write to the agent or stop it.";
+
+interface StoppableRun extends OwnedRun {
   id: string;
   status: string;
   stop_requested: boolean;
@@ -329,7 +427,7 @@ async function stop(
   }
 }
 
-/** Sends a message to the agent that does this run. Anyone in the session can. */
+/** Sends a message to the agent that does this run. */
 export function sendToRun(
   pool: Pool,
   request: Request,
@@ -341,17 +439,20 @@ export function sendToRun(
   const input = { runId, text, urgent, ...(files.length && { files }) };
   const command = { ...request, name: "sendToRun", input };
   return runCommand(pool, command, async ({ client, append }) => {
-    const { rows } = await client.query<{
-      request_seq: number;
-      agent_name: string;
-      open: boolean;
-    }>(
-      `SELECT request_seq, agent_name, takes_messages AND NOT stop_requested AND status IN ('queued', 'running') AS open
+    const { rows } = await client.query<
+      OwnedRun & {
+        request_seq: number;
+        agent_name: string;
+        open: boolean;
+      }
+    >(
+      `SELECT owner_id, locked, request_seq, agent_name, takes_messages AND NOT stop_requested AND status IN ('queued', 'running') AS open
        FROM run WHERE id = $1 AND session_id = $2`,
       [runId, request.sessionId],
     );
     if (!rows[0]) throw new RunNotFound();
     if (!rows[0].open) throw new RunClosed(rows[0].agent_name);
+    if (isLockedFor(rows[0], request.actor)) throw new RunLocked(LOCKED);
     await checkFiles(client, request.sessionId, files);
     return { seq: await append("message.posted", input, rows[0].request_seq) };
   });
@@ -368,6 +469,8 @@ export interface RunJob extends CheckoutJob {
   /** The agent only drafts tasks. Nothing it does to the code is saved. */
   isPlan: boolean;
   /** The name of the person who asked for it. */
+  askedBy: string;
+  /** The name of the person who owns it now. */
   owner: string;
   /** What it may cost, in millionths of a dollar. */
   limit: number;
@@ -419,18 +522,24 @@ export const RUNS_PER_WORKSPACE = 3;
 /**
  * For runners. Takes the oldest waiting run whose workspace has room for it, or returns null. It starts
  * from the session's newest code. Those of a paused agent wait too. Two runners never get the same one.
+ * `sandboxPrice` is what this runner's sandboxes cost, in millionths of a dollar for a second.
  */
-export function claimRun(pool: Pool, runnerId: string): Promise<RunJob | null> {
-  return transaction(pool, (client) => claim(client, runnerId));
+export function claimRun(
+  pool: Pool,
+  runnerId: string,
+  sandboxPrice = 0,
+): Promise<RunJob | null> {
+  return transaction(pool, (client) => claim(client, runnerId, sandboxPrice));
 }
 async function claim(
   client: Transaction,
   runnerId: string,
+  sandboxPrice: number,
 ): Promise<RunJob | null> {
   // One claim after another. Otherwise two of them could both see room for one more.
   await client.query("SELECT pg_advisory_xact_lock(hashtext('claimRun'))");
   const { rows } = await client.query<RunJob>(
-    `UPDATE run r SET status = 'running', runner_id = $1, started_at = now(), base_step = (
+    `UPDATE run r SET status = 'running', runner_id = $1, started_at = now(), sandbox_price = $3, base_step = (
        SELECT step_id FROM session_code c WHERE c.session_id = r.session_id AND c.project_id = r.project_id)
      FROM (
        SELECT q.id, q.project_id FROM run q JOIN session s ON s.id = q.session_id
@@ -444,7 +553,8 @@ async function claim(
        (SELECT ${FILE_NAMES} FROM event e WHERE e.session_id = r.session_id AND e.seq = r.request_seq) AS files, r.session_id AS "sessionId", r.request_seq AS "requestSeq", r.task,
        r.task_id IS NULL AND r.reviews IS NULL AS "isPlan", r.reviews, r.revises, r.feedback,
        (SELECT login FROM event e JOIN person ON person.id::text = e.actor_id
-        WHERE e.session_id = r.session_id AND e.seq = r.request_seq) AS owner,
+        WHERE e.session_id = r.session_id AND e.seq = r.request_seq) AS "askedBy",
+       (SELECT login FROM person WHERE id = r.owner_id) AS owner,
        r.limit_micros AS "limit", r.base_step AS base,
        (SELECT run_id FROM code_step WHERE id = r.base_step) AS continues, json_build_object('id', r.agent_id, 'name', r.agent_name,
          'kind', r.agent_kind, 'provider', r.provider, 'model', r.model, 'instructions', r.instructions, 'isReadOnly', r.read_only,
@@ -454,7 +564,7 @@ async function claim(
        p.full_name AS "fullName", p.default_branch AS "defaultBranch",
        coalesce(p.setup_command, '') AS "setupCommand", coalesce(p.check_command, '') AS "checkCommand",
        coalesce(p.instructions, '') AS "repositoryInstructions"`,
-    [runnerId, RUNS_PER_WORKSPACE],
+    [runnerId, RUNS_PER_WORKSPACE, sandboxPrice],
   );
   return rows[0] ?? null;
 }
@@ -582,19 +692,19 @@ export async function recordChanges(
   await runCommand(pool, agent(job, runnerId, step), work);
 }
 
-/** Asks for a review of work that is just finished, if the project wants that. Whoever started the work did. */
+/** Asks for a review of work that is just finished, if the project wants that. The owner of the run did. */
 async function reviewByItself(
   context: CommandContext,
-  { id, sessionId, requestSeq }: RunJob,
+  { id, sessionId }: RunJob,
   causedBy: number,
 ): Promise<void> {
   const { client } = context;
   const { rows } = await client.query<{ person: string }>(
-    `SELECT e.actor_id AS person FROM run r JOIN project p ON p.id = r.project_id AND p.auto_review
-     JOIN event e ON e.session_id = r.session_id AND e.seq = $2 AND e.actor_type = 'person' WHERE r.id = $1`,
-    [id, requestSeq],
+    `SELECT r.owner_id AS person FROM run r JOIN project p ON p.id = r.project_id AND p.auto_review
+     WHERE r.id = $1 AND r.owner_id IS NOT NULL`,
+    [id],
   );
-  if (!rows[0]) return;
+  if (!rows[0] || !(await mayWork(client, rows[0].person, sessionId))) return;
   const request = {
     sessionId,
     actor: { type: "person", id: rows[0].person } as const,
@@ -783,8 +893,12 @@ export interface RunMessage {
   files: FileRef[];
   names: string[];
 }
-const MESSAGES = `FROM event e WHERE e.session_id = $1 AND e.seq > $2 AND e.type = 'message.posted'
+const MESSAGES = `FROM event e WHERE e.session_id = $1 AND e.seq > $2 AND e.type IN ('message.posted', 'run.handed_over')
   AND e.payload->>'runId' = $3::text`;
+
+/** What an agent is told when its run has another owner. GitHub names have no spaces, so no person is called this. */
+const NEW_OWNER = `(SELECT login FROM person WHERE id::text = e.payload->>'to') ||
+  ' owns this run now. Put your questions to them, and let them decide what the owner decides. Carry on with your task.'`;
 
 /** For runners. The messages for a run that came after number `after`, oldest first. */
 export async function readRunMessages(
@@ -793,9 +907,11 @@ export async function readRunMessages(
   after: number,
 ): Promise<RunMessage[]> {
   const { rows } = await pool.query<RunMessage>(
-    `SELECT e.seq, e.payload->>'text' AS text, (e.payload->>'urgent')::boolean AS urgent,
+    `SELECT e.seq, coalesce(e.payload->>'text', ${NEW_OWNER}) AS text,
+       coalesce((e.payload->>'urgent')::boolean, false) AS urgent,
        coalesce(e.payload->'files', '[]') AS files, ${FILE_NAMES} AS names,
-       (SELECT login FROM person WHERE id::text = e.actor_id) AS "from" ${MESSAGES} ORDER BY e.seq`,
+       CASE e.type WHEN 'run.handed_over' THEN 'the Buildmoot system'
+         ELSE (SELECT login FROM person WHERE id::text = e.actor_id) END AS "from" ${MESSAGES} ORDER BY e.seq`,
     [job.sessionId, after, job.id],
   );
   return rows;

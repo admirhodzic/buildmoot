@@ -19,20 +19,34 @@ How each part of Buildmoot works today, and where its limits are. The [readme](.
 
 ## Invitations
 
-The first person comes in from the command line, and becomes the owner of the new workspace. After that, owners invite and remove people under **Settings**, or with the plus sign at the top of a session.
+The first person comes in from the command line, and becomes the admin of the new workspace. After that, admins invite and remove people under **Settings → People**, or with the plus sign at the top of a session.
 
 An invitation is for a GitHub account and gives access to the whole workspace, with all of its sessions. Buildmoot sends no message, so send the person the address of a session yourself. They get to that session after they sign in.
+
+Everyone has a role, and each role can do everything that the ones before it can:
+
+| Role       | What it adds                                                                                                                           |
+| ---------- | -------------------------------------------------------------------------------------------------------------------------------------- |
+| Viewer     | Follows sessions, writes to people and comments on files                                                                               |
+| Editor     | Starts sessions, writes files, plans tasks, gives agents work, steers and stops them, approves plans and work, and opens pull requests |
+| Maintainer | Changes a repository's commands, instructions and automatic reviews                                                                    |
+| Admin      | Manages people, repositories, agents, models, keys and limits, and deletes any session                                                 |
+
+- **A changed role counts at once**, also on pages that are already open. What someone asked for before still happens, but nothing new starts by itself in the name of a person who may not work any more.
+- **A workspace always keeps an admin.** The only one cannot be removed or get a lower role before someone else is an admin.
+- **Agents have no role.** They cannot approve anything or push code, whoever started them.
 
 The command line can do the same:
 
 ```sh
 npm run invite -- "Workspace name" github-login
+npm run invite -- "Workspace name" github-login --role viewer
 npm run invite -- "Workspace name" github-login --remove
 ```
 
 ## Repositories
 
-A workspace owner connects repositories under **Settings**. **Choose what Buildmoot can reach on GitHub** picks them on GitHub, and **Find my repositories** then lists those the owner can write to.
+An admin connects repositories under **Settings**. **Choose what Buildmoot can reach on GitHub** picks them on GitHub, and **Find my repositories** then lists those the admin can write to.
 
 **Try in a sandbox** copies the default branch into a new sandbox, runs the setup command, shows the result and removes the sandbox.
 
@@ -47,7 +61,7 @@ A workspace owner connects repositories under **Settings**. **Choose what Buildm
 
 Every workspace starts with two agents, Claude and Codex. Mention `@Claude` or `@Codex` to choose who does a task. Several can work in a session at the same time, each on its own task.
 
-An owner adds, changes, pauses and removes agents under **Settings → Agents**. Each has a name to mention, a model, instructions and, if you want, a limit of its own.
+An admin adds, changes, pauses and removes agents under **Settings → Agents**. Each has a name to mention, a model, instructions and, if you want, a limit of its own.
 
 - **Several agents can be of the same kind**, such as a careful and a cheap Claude.
 - **A change applies to work that people ask for later.** Runs that have started or wait keep the settings they were asked for with.
@@ -56,11 +70,11 @@ An owner adds, changes, pauses and removes agents under **Settings → Agents**.
 - **An agent with waiting or running work cannot be removed.** What it did before stays in the sessions.
 - Everyone in the workspace can read an agent's instructions, so do not put secrets there.
 
-Each workspace uses its own keys, one for each provider. Claude needs an [Anthropic API key](https://platform.claude.com/settings/keys). Codex needs an [OpenAI API key](https://platform.openai.com/api-keys). Other models have [their own keys](#open-weight-models). One key is enough to start. An owner adds keys under **Settings → Models and spending**, and then anyone in the workspace can describe a feature, a document or a single task under **New session**. Next to **Start**, choose what happens first: an agent gets the work, you plan the tasks, or you just chat. **Just chat** opens a session for people to talk in, without a repository or an agent; mention an agent there when you want one. Each session has its own page and address.
+Each workspace uses its own keys, one for each provider. Claude needs an [Anthropic API key](https://platform.claude.com/settings/keys). Codex needs an [OpenAI API key](https://platform.openai.com/api-keys). Other models have [their own keys](#open-weight-models). One key is enough to start. An admin adds keys under **Settings → Models and spending**, and then every editor can describe a feature, a document or a single task under **New session**. Next to **Start**, choose what happens first: an agent gets the work, you plan the tasks, or you just chat. **Just chat** opens a session for people to talk in, without a repository or an agent; mention an agent there when you want one. Each session has its own page and address.
 
-The server first needs a secret to encrypt these keys with. `npm run create-encryption-key` adds one to `.env` as `KEY_ENCRYPTION_KEY`; restart `npm run dev` afterwards. Keep a copy of it apart from database backups. Without it the stored keys cannot be opened, and owners have to add them again.
+The server first needs a secret to encrypt these keys with. `npm run create-encryption-key` adds one to `.env` as `KEY_ENCRYPTION_KEY`; restart `npm run dev` afterwards. Keep a copy of it apart from database backups. Without it the stored keys cannot be opened, and admins have to add them again.
 
-Run `npm run sandbox:build` again whenever something in `sandbox/` changes.
+Run `npm run sandbox:build` again whenever something in `sandbox/` changes, or `npm run sandbox:build:e2b` for [hosted sandboxes](#hosted-sandboxes).
 
 - When an agent stops, Buildmoot ends the commands that Codex left running, before it saves the work.
 - Agents follow the repository's own instructions, in `CLAUDE.md` for Claude and `AGENTS.md` for Codex and OpenCode. Settings for Codex and OpenCode in the repository are ignored, because they could replace Buildmoot's rules and the workspace's model.
@@ -68,13 +82,28 @@ Run `npm run sandbox:build` again whenever something in `sandbox/` changes.
 - The key stays outside the sandbox. A proxy adds it to model requests, and refuses requests that would make the provider open web addresses, run code or call other servers.
 - A new key is checked with its provider before it is saved, which is free. A key that looks like another provider's is refused without sending it anywhere.
 - OpenAI is always told not to store the conversation.
-- Stored keys are encrypted, and nobody can read them back, not even owners.
+- Stored keys are encrypted, and nobody can read them back, not even admins.
 - A run stops after 30 minutes. If its runner stops, the run fails within about a minute and people can retry it.
 - A retry starts again from the beginning with the same agent, which then also gets every message that people had sent it during the failed or stopped run.
 
+## Hosted sandboxes
+
+Sandboxes run in Docker on the runner's computer at first. A runner can use [E2B](https://e2b.dev) instead, where each sandbox is a small virtual machine. A server in a place that cannot start containers needs this.
+
+1. Create an E2B account and an API key. The runner needs Node.js 22.19 or newer.
+2. Set `SANDBOX_PROVIDER=e2b` and `E2B_API_KEY` in `.env`.
+3. Run `npm run sandbox:build:e2b`, and restart the runner.
+
+- **The machine has no way out.** The runner connects to a relay in it, and what programs send comes back over that connection to the proxy, which runs beside the runner. So the machine holds no key, and downloads pass through the runner.
+- **Work goes on after a lost connection.** Nothing gets lost if it comes back within two minutes. After that, the run fails and people can retry it.
+- **No machine stays behind.** The runner renews each one while it works. If the runner crashes, its machines lose their access at once and end within two minutes.
+- **A machine costs about $0.13 an hour** at E2B's prices, for two processors and 2 GB of memory. The server's operator pays this. Workspaces do not see it, and it does not count towards their limits. For each run, the database has the amount in `run.sandbox_cost_micros`, in millionths of a dollar. Merges and **Try in a sandbox** use machines too, but their cost is not recorded yet.
+- E2B's free plan allows ten machines at once and an hour for each. A runner uses up to five: three for runs, one for merges and one for **Try in a sandbox**.
+- Each version of `sandbox/` gets an image of its own at E2B. Delete old ones there when no server uses them.
+
 ## Open-weight models
 
-An owner can connect a model of any other company, or one on your own servers, under **Settings → Models and spending**. Then choose it for an agent. Agents work with these models through [OpenCode](https://opencode.ai).
+An admin can connect a model of any other company, or one on your own servers, under **Settings → Models and spending**. Then choose it for an agent. Agents work with these models through [OpenCode](https://opencode.ai).
 
 - **The model needs an API like OpenAI's Chat Completions**, with tools and streaming. Enter its address, its key, the name that the API uses, its prices and how much it can read at once.
 - **Buildmoot counts costs with the prices you enter.** If they are wrong, the spending limit is wrong too.
@@ -98,7 +127,7 @@ A session shows the conversation on one side, and its tasks and code on the othe
 - A session stays on the commit it started from. To work on newer code, start a new session.
 - **A session gets a short name** from its goal or its first message. A small model writes it: Claude Haiku 5.5, or GPT-6 Luna if there is no Anthropic key or it does not work. For that, the server sends the beginning of the text, at most 4,000 characters, to that provider with the workspace's key. This happens in chats without an agent too. It costs about a hundredth of a cent, which the session's costs do not include. Open-weight models are not used for this. If the first message is only a greeting, the next ones are tried, up to the fifth. Without a key, or if both providers refuse, the name is the beginning of the text.
 - **Rename session**, in the menu at the top of a session, is for everyone in the workspace. The conversation shows who renamed it. The session then keeps that name until someone changes it again.
-- **Delete session**, in the menu at the top of a session, is for the person who started it and for owners. It removes the session for everyone, with its messages, tasks, files and the agents' work, and cannot be undone. Agents have to be stopped first. Pull requests and branches on GitHub stay, and older database backups still have the session.
+- **Delete session**, in the menu at the top of a session, is for the person who started it and for admins. It removes the session for everyone, with its messages, tasks, files and the agents' work, and cannot be undone. Agents have to be stopped first. Pull requests and branches on GitHub stay, and older database backups still have the session.
 
 ## Files and documents
 
@@ -129,7 +158,7 @@ The session's **Code** view shows everything that has been merged into the sessi
 - **Earlier code stays visible.** If one task adds something and a later one removes it, it is still in the first commit.
 - **Nothing is overwritten.** If someone else adds commits to the branch, Buildmoot leaves it alone and says so.
 - Changes to `.github/workflows` are refused, because workflows can run with the repository's secrets. Existing workflows can still run other changed files, such as a test script, so look at those with care. If a later task takes such a change back, the tasks up to that one share a commit.
-- Buildmoot does not check whether the person who opens it can write to the repository on GitHub. Membership of the workspace is enough.
+- Buildmoot does not check whether the person who opens it can write to the repository on GitHub. Being an editor in the workspace is enough.
 
 ## Tasks
 
@@ -158,7 +187,7 @@ A finished task waits for a person. Its page shows what the agent changed and wh
 
 - **Another agent reviews first.** It looks at the finished work and lists problems with file and line. An agent that only reads comes first, then one of another provider. If there is neither, the same agent reviews in a new run. The code is read-only for a reviewer, and it cannot approve anything. Work without findings still needs a person.
 - **You decide about each finding.** Send the ones you choose to the task's agent, or dismiss them.
-- **A review is a run of its own and costs money.** Owners can turn automatic reviews off for a repository. **Review again** asks for one at any time.
+- **A review is a run of its own and costs money.** Maintainers can turn automatic reviews off for a repository. **Review again** asks for one at any time.
 - **Approved work is merged one at a time.** The runner opens a new sandbox, adds the work to the session's newest code and runs the setup and check commands. Only if they succeed does the work become part of the session's code. Without a check command, work is merged unchecked, and the **Code** view says so.
 - **Failed checks go back to the agent** with their output. The session's code stays as it was.
 - **Conflicts go back to the later task's agent**, which gets both versions. People see its resolution as a separate set of changes, with changed or removed tests at the top, and have to approve it again.
@@ -170,9 +199,10 @@ A finished task waits for a person. Its page shows what the agent changed and wh
 
 - **Only messages that mention an agent, such as `@Claude`, are for that agent.** Everything else is for people. The page shows the recipient before you send.
 - **A mention starts a new task, or adds to the run that is active.** The message box says which one. If the agent has several runs, you choose one of them or a new task. **Message** on a run chooses it too. The agent reads the message after its current step. **Interrupt** ends that step first.
-- **Anyone in the session can steer and stop a run.** Whoever started it owns it. If people want results that cannot both be true, the agent is told to stop and ask the owner.
+- **Every editor can steer and stop a run, unless its owner has locked it.** Whoever started it owns it. While it is locked, only the owner can write to the agent and stop it, and others can still write to people. The menu on a run locks it, unlocks it and hands it over to another editor. A run stays locked when it is handed over. Admins can unlock it and hand it over too, because the owner may be away. The lock ends with the run.
+- **The owner decides.** If people want results that cannot both be true, the agent is told to stop and ask the owner.
 - **A message does not change its recipient by itself.** If the chosen run ends while you write, you choose again.
-- **Stop one run or all of them.** Each run has its own button. **Stop** at the top of the session stops all of them, takes back approvals that have not been merged, and cancels tasks that would start by themselves later. Other sessions go on.
+- **Stop one run or all of them.** Each run has its own button. **Stop** at the top of the session stops all of them except those that others have locked, takes back approvals that have not been merged, and cancels tasks that would start by themselves later. Other sessions go on.
 - **A task that starts again keeps its messages.** The agent gets what people sent to the earlier runs of the same task, unless someone has edited the task since.
 - **Agents see who wrote what.** Buildmoot adds the names, so a text cannot pretend to come from someone else.
 - **No message disappears.** Each one shows whether the agent got it. A message that comes when a run is about to end is either still answered or refused at once.
@@ -182,7 +212,7 @@ The rules that agents get are in `apps/runner/src/prompt.ts`.
 
 ## Spending limit
 
-An owner sets what each run may cost, which is $5.00 at first. An agent can have a limit of its own, which then counts instead. The proxy counts the cost of every model request and refuses new ones once the limit is reached. The run then stops and says why. A changed limit applies to runs that start later.
+An admin sets what each run may cost, which is $5.00 at first. An agent can have a limit of its own, which then counts instead. The proxy counts the cost of every model request and refuses new ones once the limit is reached. The run then stops and says why. A changed limit applies to runs that start later.
 
 - **A run can go over its limit by one request**, because a request's cost is only known when it ends. The first request alone costs about $0.05 with Claude's default model, and about $0.02 with Codex and GPT-6.2 Sol.
 - The limit is for each run. There is no limit for a day or a workspace, so also set one for the key in the Claude Console or on the other provider's page.
@@ -203,6 +233,6 @@ A new kind of agent needs no change to how the runner, the server or the web app
 
 1. Write its adapter, as in `apps/runner/src/claude.ts`, and add it to `apps/runner/src/agents.ts`. Install its program in `sandbox/Dockerfile`.
 2. If it uses a new provider, add that to `packages/shared/src/agents.ts` and `apps/server/src/keys.ts`, and add a file to `sandbox/providers` that says what the proxy lets through and what it costs.
-3. Owners can then choose it under **Settings → Agents**.
+3. Admins can then choose it under **Settings → Agents**.
 
 The image installs the programs of all three kinds, and the adapters of Claude and Codex, which are not part of this repository. The free tests replay a recording of a real run from `apps/runner/recordings`; `RECORD=1 npm run test:claude` makes a new one.

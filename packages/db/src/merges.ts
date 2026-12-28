@@ -8,6 +8,7 @@ import {
 } from "./events.ts";
 import type { Pool, Transaction } from "./index.ts";
 import { ProjectNotFound, type CheckoutJob } from "./projects.ts";
+import { mayWork } from "./roles.ts";
 import { addRun, isMissing, RunNotFound } from "./runs.ts";
 import { startWaiting, TaskProblem } from "./tasks.ts";
 
@@ -371,6 +372,8 @@ async function end(
     if (result.result === "problem") return {};
     const work = await findWork(client, sessionId, runId);
     const actor = { type: "person", id: rows[0].approved_by } as const;
+    // Someone else can send the work back.
+    if (!(await mayWork(client, actor.id, sessionId))) return {};
     await addRun(
       context,
       { sessionId, actor },

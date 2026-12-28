@@ -10,7 +10,7 @@ import {
   addProject,
   createTestDatabase,
 } from "@buildmoot/db/testing";
-import type { Actor } from "@buildmoot/shared";
+import type { Actor, Role } from "@buildmoot/shared";
 import { followSession, type LiveState } from "../../web/src/live.ts";
 import { createApp } from "./app.ts";
 import { loadConfig } from "./config.ts";
@@ -58,6 +58,7 @@ async function setup(t: TestContext, liveEveryMs = 60_000) {
     let state: LiveState = {
       events: [],
       present: [],
+      role: null,
       isLoaded: false,
       isConnected: false,
     };
@@ -290,6 +291,23 @@ test("someone who is removed or signs out hears nothing more", async (t) => {
   }
   // Ana's page can hear that Ben left just before it gets the message.
   await until(() => anas.state().events.length === 2, "Ana heard nothing");
+});
+
+test("a page that is open hears at once that its person has another role", async (t) => {
+  const { pool, ana, ben, sessionId, as, follow, until } = await setup(t);
+  const bens = follow(ben.token);
+  await until(() => bens.state().role === "editor", "the role is not known");
+  const change = (role: Role) =>
+    db.changeRole(pool, ana.actor.id, ana.workspaceId, 2, role);
+  await change("viewer");
+  await until(() => bens.state().role === "viewer", "the page heard nothing");
+  await assert.rejects(db.stopAllRuns(pool, as(ben.actor)), db.NotAllowed);
+  assert.equal(
+    (await db.readEvents(pool, ben.actor.id, sessionId)).length,
+    1, // a role is not part of the session
+  );
+  await change("maintainer");
+  await until(() => bens.state().role === "maintainer", "not raised");
 });
 
 test("a browser that answers is kept, and leaves when it closes", async (t) => {

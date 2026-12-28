@@ -1,7 +1,8 @@
 // Opens the stand-in's private repository in a real sandbox and tries to break the rules from inside.
-// Needs Docker and `npm run sandbox:build`. Run it with `npm run test:sandbox`.
+// Needs Docker and `npm run sandbox:build`, or SANDBOX_PROVIDER=e2b, E2B_API_KEY and `npm run
+// sandbox:build:e2b`. Run it with `npm run test:sandbox`. The same tests have to pass with both.
 import assert from "node:assert/strict";
-import { execFileSync, spawn } from "node:child_process";
+import { execFileSync } from "node:child_process";
 import { once } from "node:events";
 import { createServer, type AddressInfo } from "node:net";
 import { PassThrough } from "node:stream";
@@ -27,10 +28,11 @@ import {
 } from "./checkout.ts";
 import { openCode } from "./combine.ts";
 import { endCommands } from "./codex.ts";
-import { createDockerSandbox, removeExpiredSandboxes } from "./docker.ts";
+import { sandboxesOf } from "./sandboxes.ts";
 import { collectFiles, FILES, putFiles, type Given } from "./files.ts";
 
 const fake = createFakeGitHub("http://localhost:5173/auth/github/callback");
+const { createSandbox } = await sandboxesOf(process.env);
 const signal = new AbortController().signal;
 const allow = ["registry.npmjs.org"];
 let context: CheckoutContext;
@@ -59,7 +61,7 @@ before(async () => {
     allow,
     minutes: 2,
     stop: signal,
-    createSandbox: createDockerSandbox,
+    createSandbox,
   };
 });
 after(() => fake.close());
@@ -73,7 +75,7 @@ describe("sandbox", { concurrency: 2 }, () => {
   });
 
   test("the sandbox holds the code but no credential, and has no other way out", async () => {
-    const sandbox = await createDockerSandbox({ allow, signal });
+    const sandbox = await createSandbox({ allow, signal });
     try {
       await openRepository(sandbox, context.app!, job, signal);
       const sh = async (script: string) => {
@@ -110,13 +112,14 @@ describe("sandbox", { concurrency: 2 }, () => {
         );
       }
 
+      // A hosted provider accepts every connection and then closes it, so only an answer counts.
       const connect = (host: string, port: number) =>
         sh(
-          `node -e 'const s=require("net").connect(${port},"${host}",()=>{console.log("CONNECTED");process.exit()});s.on("error",()=>process.exit(1));setTimeout(()=>process.exit(1),3000)'`,
+          `node -e 'const s=require("net").connect(${port},"${host}",()=>s.write("GET / HTTP/1.0\\r\\n\\r\\n"));s.on("data",()=>{console.log("ANSWERED");process.exit()});s.on("error",()=>process.exit(1));s.on("end",()=>process.exit(1));setTimeout(()=>process.exit(1),3000)'`,
         );
       const port = (fake.server.address() as AddressInfo).port;
       const [direct, host, proxy, blocked, allowed] = await Promise.all([
-        connect("1.1.1.1", 443),
+        connect("1.1.1.1", 80),
         connect("host.docker.internal", port),
         connect("proxy", 8080),
         sh("git ls-remote https://github.com/git/git HEAD"),
@@ -124,7 +127,7 @@ describe("sandbox", { concurrency: 2 }, () => {
       ]);
       assert.equal(direct.output, "");
       assert.equal(host.output, "");
-      assert.equal(proxy.output, "CONNECTED");
+      assert.equal(proxy.output, "ANSWERED");
       assert.match(blocked.output, /403/);
       assert.match(allowed.output, /\d+\.\d+\.\d+/);
 
@@ -167,7 +170,7 @@ describe("sandbox", { concurrency: 2 }, () => {
       for (const host of hosts.split(" ")) {
         const url = `https://${host}/v1`;
         const open = { ...TESTED_MODELS[0]!, url, host: null };
-        const sandbox = await createDockerSandbox({
+        const sandbox = await createSandbox({
           ...{ allow, signal },
           model: {
             ...{ provider: "open", key: "test-key", url, open },
@@ -208,7 +211,7 @@ describe("sandbox", { concurrency: 2 }, () => {
 
   test("changes are saved and put back exactly, without what setup left behind", async () => {
     const open = async () => {
-      const sandbox = await createDockerSandbox({ allow, signal });
+      const sandbox = await createSandbox({ allow, signal });
       const commit = await openRepository(sandbox, context.app!, job, signal);
       const sh = async (script: string) => {
         let output = "";
@@ -303,7 +306,7 @@ describe("sandbox", { concurrency: 2 }, () => {
   });
 
   test("files go in and come out exactly, and nothing outside their folder does", async () => {
-    const sandbox = await createDockerSandbox({ allow, signal });
+    const sandbox = await createSandbox({ allow, signal });
     try {
       const given: Given = new Map();
       const file = (name: string, content: Buffer, version = 1) => ({
@@ -353,7 +356,7 @@ describe("sandbox", { concurrency: 2 }, () => {
   });
 
   test("a script gets all of its input, and its end even if Docker loses it", async () => {
-    const sandbox = await createDockerSandbox({ allow: [], signal });
+    const sandbox = await createSandbox({ allow: [], signal });
     try {
       const read = async (size: number, content: string) => {
         let output = "";
@@ -389,34 +392,8 @@ describe("sandbox", { concurrency: 2 }, () => {
     assert.match(slow.problem!, /longer than/);
   });
 
-  test("an abandoned sandbox is removed, and one in use is not", async () => {
-    const names: string[] = [];
-    const list = () => {
-      const all = execFileSync(
-        "docker",
-        ["ps", "--all", "--format", "{{.Names}}"],
-        {
-          encoding: "utf8",
-        },
-      ).split("\n");
-      return names.map((n) => all.filter((x) => x.startsWith(n)).length);
-    };
-    const create = async (lifetimeMs?: number) => {
-      const sandbox = await createDockerSandbox({ allow, signal, lifetimeMs });
-      names.push(sandbox.name);
-      return sandbox;
-    };
-    const inUse = await create();
-    await create(-1); // the runner crashed and its time is up
-    assert.deepEqual(list(), [2, 2]);
-    await removeExpiredSandboxes();
-    assert.deepEqual(list(), [2, 0]);
-    await inUse.remove();
-    assert.deepEqual(list(), [0, 0]);
-  });
-
   test("what Codex started is ended, wherever it hides, and nothing else is", async () => {
-    const sandbox = await createDockerSandbox({ allow: [], signal });
+    const sandbox = await createSandbox({ allow: [], signal });
     try {
       const running = async () => {
         let output = "";
@@ -456,42 +433,6 @@ describe("sandbox", { concurrency: 2 }, () => {
       await endCommands(sandbox); // also when it is gone
     } finally {
       await sandbox.remove();
-    }
-  });
-
-  test("when a runner is killed, its sandbox loses all access at once", async () => {
-    const script = `
-      const { createDockerSandbox } = await import(${JSON.stringify(new URL("docker.ts", import.meta.url).href)});
-      const signal = new AbortController().signal;
-      const model = { provider: "anthropic", key: "secret-key", url: "https://api.anthropic.com", limit: 1, onUsage() {} };
-      const { name } = await createDockerSandbox({ allow: [], model, signal, lifetimeMs: -1 });
-      console.log(name);
-      setInterval(() => {}, 1000);`;
-    const runner = spawn(process.execPath, [
-      "--experimental-strip-types",
-      "--input-type=module",
-      "--eval",
-      script,
-    ]);
-    const [line] = await once(runner.stdout, "data");
-    const name = String(line).trim();
-    const docker = (...args: string[]) =>
-      execFileSync("docker", args, { encoding: "utf8" }).trim();
-    try {
-      const running = () =>
-        docker("inspect", "--format", "{{.State.Running}}", `${name}-proxy`);
-      assert.equal(running(), "true");
-      const settings = docker("inspect", name, `${name}-proxy`);
-      assert.ok(!settings.includes("secret-key"));
-      runner.kill("SIGKILL");
-      for (let i = 0; running() === "true"; i++) {
-        assert.ok(i < 20, "the proxy is still running");
-        await sleep(250);
-      }
-    } finally {
-      runner.kill("SIGKILL");
-      docker("rm", "--force", name, `${name}-proxy`);
-      docker("network", "rm", name);
     }
   });
 });

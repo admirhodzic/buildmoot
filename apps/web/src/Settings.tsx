@@ -1,4 +1,4 @@
-import type { Workspace } from "@buildmoot/shared";
+import { hasRole, onlyFor, type Workspace } from "@buildmoot/shared";
 import { useEffect } from "react";
 import {
   follow,
@@ -33,7 +33,8 @@ export function Settings({ workspace, part, choosing }: SettingsProps) {
     document.title = `${NAMES[part]} · Settings · Buildmoot`;
     return () => void (document.title = "Buildmoot");
   }, [part]);
-  const isOwner = workspace.role === "owner";
+  const { role } = workspace;
+  const needed = part === "repositories" ? "maintainer" : "admin";
   return (
     <main className="content">
       <PageHeader>
@@ -41,7 +42,9 @@ export function Settings({ workspace, part, choosing }: SettingsProps) {
           <h1>Settings</h1>
           <p className="help">
             {workspace.name}
-            {!isOwner && " · Only an owner can change these"}
+            {part !== "system" &&
+              !hasRole(role, needed) &&
+              ` · ${onlyFor(needed, "change these")}`}
           </p>
         </div>
       </PageHeader>
@@ -88,8 +91,8 @@ export function Settings({ workspace, part, choosing }: SettingsProps) {
         {part === "people" && (
           <>
             <p className="help">
-              Everyone here can open all sessions in {workspace.name}, give
-              agents work, approve it and stop them.
+              Everyone here can open all sessions in {workspace.name}. The role
+              says what else they can do.
             </p>
             <People workspace={workspace} />
           </>

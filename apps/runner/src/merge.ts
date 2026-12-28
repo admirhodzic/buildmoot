@@ -16,7 +16,7 @@ import {
 } from "./checkout.ts";
 import { findMarkers, openCode } from "./combine.ts";
 import { RepositoryUnavailable } from "./github.ts";
-import { SandboxOutdated, type Sandbox } from "./sandbox.ts";
+import { SandboxProblem, type Sandbox } from "./sandbox.ts";
 
 const MAX_OUTPUT = 64 * 1024;
 
@@ -98,7 +98,7 @@ export async function runMerge(
       return failed(
         "All changes of this session together would be larger than 5 MB.",
       );
-    if (error instanceof SandboxOutdated) return failed(error.message);
+    if (error instanceof SandboxProblem) return failed(error.message);
     reportError("runner", error, { merge: job.id });
     return failed("Something went wrong. You can approve this again.");
   } finally {

@@ -476,7 +476,7 @@ test("a run stops when it reaches its limit, says why, and keeps what it cost", 
   const { pool, run, events, result, state } = await setup(t);
   await pool.query("UPDATE workspace SET run_limit_micros = 20000");
   const explained =
-    /reached its \$0\.02 spending limit.*An owner can raise the limit/;
+    /reached its \$0\.02 spending limit.*An admin can raise the limit/;
 
   state.spends = [
     { spent: 15_000, limited: false },

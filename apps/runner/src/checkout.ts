@@ -7,7 +7,11 @@ import {
   withRepositoryBundle,
   type GitHubApp,
 } from "./github.ts";
-import type { Sandbox, SandboxOptions } from "./sandbox.ts";
+import {
+  SandboxProblem,
+  type Sandbox,
+  type SandboxOptions,
+} from "./sandbox.ts";
 
 export const REPOSITORY = "/work/repository";
 const MAX_OUTPUT = 64 * 1024;
@@ -175,6 +179,7 @@ export async function runCheckout(
         "Buildmoot can no longer read this repository. Check its access on GitHub.",
       );
     }
+    if (error instanceof SandboxProblem) return failed(error.message);
     reportError("runner", error, { checkout: job.id });
     return failed("Something went wrong while opening the repository.");
   } finally {

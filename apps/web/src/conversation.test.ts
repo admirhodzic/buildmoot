@@ -312,3 +312,19 @@ test("what people decided about the findings of a review is known", () => {
   assert.equal(toConversation(events).code.size, 0);
   assert.deepEqual([work!.isNewest, review!.isNewest], [false, true]);
 });
+
+test("a run has the owner that it was given to, and can be locked", () => {
+  const events = [request("1"), event("run.locked", { runId: "1" })];
+  const locked = toConversation(events).active[0]!;
+  assert.deepEqual([locked.owner, locked.isLocked], ["ana", true]);
+  events.push(
+    event("run.handed_over", { runId: "1", to: "ben" }),
+    event("run.unlocked", { runId: "1" }),
+  );
+  const { active, items } = toConversation(events);
+  assert.deepEqual([active[0]!.owner, active[0]!.isLocked], ["ben", false]);
+  assert.deepEqual(
+    items.flatMap((i) => (i.kind === "note" ? [i.what] : [])),
+    ["locked", "handed over", "unlocked"],
+  );
+});

@@ -29,7 +29,7 @@ export interface SandboxProcess {
   closed: Promise<string>;
 }
 
-/** An isolated computer for one run. Docker provides it for now, and a hosted provider can later. */
+/** An isolated computer for one run. Docker on this computer or a hosted provider has it. */
 export interface Sandbox {
   name: string;
   /** How programs inside reach the model. The token works only here and is not the real key. */
@@ -44,10 +44,16 @@ export interface Sandbox {
   remove(): Promise<void>;
 }
 
+/** No sandbox could be made, for a reason that people should read. */
+export class SandboxProblem extends Error {}
+
 /** The sandbox was built from older files than this runner's, so its rules may not hold. */
-export class SandboxOutdated extends Error {
-  override message =
-    "This server's sandbox image is out of date. Its operator needs to run: npm run sandbox:build";
+export class SandboxOutdated extends SandboxProblem {
+  constructor(command: string) {
+    super(
+      `This server's sandbox image is out of date. Its operator needs to run: npm run ${command}`,
+    );
+  }
 }
 
 /** What a sandbox has spent so far. */
@@ -77,6 +83,9 @@ export interface SandboxOptions {
   };
   /** Stops whatever is running, for example when time is up. */
   signal: AbortSignal;
-  /** When a sandbox may be removed if its runner has crashed. */
+  /**
+   * When a sandbox may be removed if its runner has crashed. With Docker, this counts from the start.
+   * A hosted one ends by itself this long after its runner was last there.
+   */
   lifetimeMs?: number;
 }

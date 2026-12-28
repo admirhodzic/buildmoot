@@ -1,4 +1,5 @@
-# What an agent's sandbox contains. The sandbox's proxy runs from the same image.
+# What an agent's sandbox contains, in local Docker and at E2B. With Docker, the sandbox's proxy runs
+# from the same image. At E2B it runs beside the runner, and the relay connects the sandbox with it.
 FROM node:22-bookworm-slim
 RUN apt-get update \
   && apt-get install --yes --no-install-recommends ca-certificates git python3 ripgrep \
@@ -35,6 +36,11 @@ RUN npm install --global --no-fund --no-audit @opencode/cli-linux-x64-baseline@2
 COPY proxy.mjs spending.mjs addresses.mjs /
 COPY providers /providers/
 COPY opencode /opt/buildmoot-opencode/
+COPY relay /opt/buildmoot-relay/
+# E2B does not give the settings above to programs, so the relay does.
+RUN cd /opt/buildmoot-relay && npm install --no-package-lock --no-fund --no-audit \
+  && node -p "JSON.stringify(process.env)" > env.json \
+  && chown -R root:root . && chmod -R go-w .
 RUN mkdir /work && chown node:node /work
 USER node
 WORKDIR /work

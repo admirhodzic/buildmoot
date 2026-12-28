@@ -17,7 +17,9 @@ class FakeSocket {
   }
   say(numbers: number[], more = false) {
     const events = numbers.map((seq) => ({ seq }) as SessionEvent);
-    this.onmessage?.({ data: JSON.stringify({ events, present: [], more }) });
+    this.onmessage?.({
+      data: JSON.stringify({ events, present: [], role: "editor", more }),
+    });
   }
 }
 

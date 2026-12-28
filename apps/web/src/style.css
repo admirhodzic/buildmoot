@@ -287,6 +287,9 @@ form.inline {
 form.inline label {
   flex: 1;
 }
+form.inline label.short {
+  flex: none;
+}
 .stack {
   display: grid;
   grid-template-columns: minmax(0, 1fr);
@@ -974,6 +977,11 @@ dialog .row {
 }
 .said + .run-card {
   margin-top: 1rem;
+}
+.owner {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.25rem;
 }
 .run-foot {
   display: flex;

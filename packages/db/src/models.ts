@@ -2,12 +2,14 @@ import {
   openProvider,
   type ModelSettings,
   type OpenModel,
+  type Role,
 } from "@buildmoot/shared";
 import { SettingsProblem } from "./agents.ts";
 import { clean } from "./events.ts";
 import { transaction, type Pool, type Transaction } from "./index.ts";
 import { ProjectNotFound } from "./projects.ts";
-import { requireOwner, saveKey, type Vault } from "./spending.ts";
+import { checkRole, requireRole } from "./roles.ts";
+import { saveKey, type Vault } from "./spending.ts";
 
 /** What there is to know about open-weight model `o`, as JSON. Its key is not part of it. */
 export const OPEN_MODEL = `json_build_object('id', o.id, 'name', o.name, 'url', o.url, 'model', o.model,
@@ -33,16 +35,16 @@ const columns = ({ prices, ...m }: ModelSettings) => [
   ...[prices.input, prices.cached, prices.output, m.context],
 ];
 
-/** An owner adds a model with its key. Returns its id. */
+/** An admin adds a model with its key. Returns its id. */
 export async function createModel(
   pool: Pool,
   vault: Vault,
-  ownerId: string,
+  adminId: string,
   workspaceId: string,
   settings: ModelSettings,
   key: string,
 ): Promise<string> {
-  await requireOwner(pool, ownerId, workspaceId);
+  await requireRole(pool, adminId, workspaceId, "admin");
   return transaction(pool, async (client) => {
     const { rows } = await client.query<{ id: string }>(
       `INSERT INTO open_model (workspace_id, name, url, model, host, input_price, cached_price, output_price, context, created_at)
@@ -51,7 +53,7 @@ export async function createModel(
     );
     const { id } = rows[0]!;
     const provider = openProvider(id);
-    await saveKey(client, vault, ownerId, workspaceId, provider, key);
+    await saveKey(client, vault, adminId, workspaceId, provider, key);
     return id;
   });
 }
@@ -62,26 +64,31 @@ export const needsKey = (before: ModelSettings, after: ModelSettings) =>
   before.model !== after.model ||
   before.host !== after.host;
 
-/** Finds a model for one of its owners. */
+/** Finds a model for an admin of its workspace. */
 export async function findModel(
   pool: Pool | Transaction,
-  ownerId: string,
+  adminId: string,
   modelId: string,
 ): Promise<OpenModel & { workspaceId: string }> {
-  const { rows } = await pool.query<{ model: OpenModel; workspaceId: string }>(
-    `SELECT ${OPEN_MODEL} AS model, workspace_id AS "workspaceId" FROM open_model o JOIN member m USING (workspace_id)
-     WHERE o.id = $1 AND m.person_id = $2 AND m.role = 'owner'`,
-    [modelId, ownerId],
+  const { rows } = await pool.query<{
+    model: OpenModel;
+    workspaceId: string;
+    role: Role;
+  }>(
+    `SELECT ${OPEN_MODEL} AS model, workspace_id AS "workspaceId", m.role FROM open_model o JOIN member m USING (workspace_id)
+     WHERE o.id = $1 AND m.person_id = $2`,
+    [modelId, adminId],
   );
   if (!rows[0]) throw new ProjectNotFound();
+  checkRole(rows[0].role, "admin");
   return { ...rows[0].model, workspaceId: rows[0].workspaceId };
 }
 
-/** An owner replaces a model's settings, and its key if there is a new one. */
+/** An admin replaces a model's settings, and its key if there is a new one. */
 export function changeModel(
   pool: Pool,
   vault: Vault | null,
-  ownerId: string,
+  adminId: string,
   modelId: string,
   settings: ModelSettings,
   key: string | null,
@@ -91,7 +98,7 @@ export function changeModel(
     await client.query("SELECT FROM open_model WHERE id = $1 FOR UPDATE", [
       modelId,
     ]);
-    const before = await findModel(client, ownerId, modelId);
+    const before = await findModel(client, adminId, modelId);
     if (!key && needsKey(before, settings))
       throw new SettingsProblem("Enter the key for this address again.");
     await client.query(
@@ -101,21 +108,21 @@ export function changeModel(
     );
     if (!key) return;
     const about = [before.workspaceId, openProvider(modelId)] as const;
-    await saveKey(client, vault!, ownerId, ...about, key);
+    await saveKey(client, vault!, adminId, ...about, key);
   });
 }
 
-/** An owner removes a model that no agent uses any more, together with its key. */
+/** An admin removes a model that no agent uses any more, together with its key. */
 export function removeModel(
   pool: Pool,
-  ownerId: string,
+  adminId: string,
   modelId: string,
 ): Promise<void> {
   return transaction(pool, async (client) => {
     await client.query("SELECT FROM open_model WHERE id = $1 FOR UPDATE", [
       modelId,
     ]);
-    const { name } = await findModel(client, ownerId, modelId);
+    const { name } = await findModel(client, adminId, modelId);
     const provider = openProvider(modelId);
     const { rows } = await client.query<{ name: string }>(
       "SELECT name FROM agent WHERE provider = $1 AND removed_at IS NULL ORDER BY created_at LIMIT 1",

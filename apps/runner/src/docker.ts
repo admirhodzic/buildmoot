@@ -1,14 +1,8 @@
 import { randomUUID } from "node:crypto";
 import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
-import { createInterface } from "node:readline";
-import { setTimeout as sleep } from "node:timers/promises";
 import type { Readable } from "node:stream";
-import {
-  SandboxOutdated,
-  type Sandbox,
-  type SandboxOptions,
-  type SandboxProcess,
-} from "./sandbox.ts";
+import { runProxy } from "./proxy.ts";
+import type { Sandbox, SandboxOptions, SandboxProcess } from "./sandbox.ts";
 
 const IMAGE = process.env.SANDBOX_IMAGE || "buildmoot-sandbox";
 const LABEL = "buildmoot.expires";
@@ -92,34 +86,10 @@ export async function createDockerSandbox({
       ...["run", "--interactive", "--name", proxy, ...label, ...limits],
       ...["--memory", "256m", IMAGE, "node", "/proxy.mjs"],
     ]);
-    child.stdin.on("error", () => {});
-    const ended = new Promise<void>((resolve) => {
-      child.on("error", () => resolve()).on("close", () => resolve());
-    });
-    endProxy = async () => {
-      child.stdin.end();
-      await Promise.race([ended, sleep(5000, undefined, { ref: false })]);
-    };
-    const { onUsage, ...rest } = model ?? {};
-    const settings = { allow, model: model && { ...rest, token } };
-    child.stdin.write(`${JSON.stringify(settings)}\n`);
-    let errors = "";
-    child.stderr.on("data", (text) => (errors += text));
-    await new Promise<void>((resolve, reject) => {
-      child.on("error", reject);
-      child.on("close", () =>
-        reject(new Error(`The sandbox's proxy did not start: ${errors}`)),
-      );
-      // One JSON object a line. Only the proxy writes here, and nothing in the sandbox can.
-      createInterface({ input: child.stdout }).on("line", (line) => {
-        const { ready, spent, limited, ...entry } = JSON.parse(line);
-        // An older proxy does not understand these settings, so its rules and limits may not hold.
-        if (ready && entry.limit !== model?.limit)
-          reject(new SandboxOutdated());
-        else if (ready) resolve();
-        if (spent !== undefined) onUsage?.({ spent, limited });
-      });
-    });
+    const settings = { allow, model, token };
+    const started = runProxy(child, settings, "sandbox:build");
+    endProxy = started.end;
+    await started.port;
     await docker("network", "connect", "--alias", "proxy", name, proxy);
   };
   const startAgent = () =>

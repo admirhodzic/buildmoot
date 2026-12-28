@@ -16,7 +16,7 @@ interface Props {
 
 /** Where a person sends the session's code to GitHub, and what became of that. */
 export function PullRequest({ run, current, added }: Props) {
-  const { nameOf, list, name, send } = useSession();
+  const { nameOf, list, name, send, canWork } = useSession();
   const { publication } = run;
   /** Work that is still going on, or that waits for a decision. */
   const missing = list.tasks.filter((task) => !isFinished(task)).length;
@@ -42,7 +42,7 @@ export function PullRequest({ run, current, added }: Props) {
         </p>
       </div>
     );
-  if (!run.canPublish) return null;
+  if (!run.canPublish || !canWork) return null;
   return (
     <form
       className="decision"

@@ -36,7 +36,7 @@ export function OpenModels({
   const [problem, setProblem] = useState("");
   /** The id of the model that is being changed, or "new". */
   const [open, setOpen] = useState("");
-  const isOwner = workspace.role === "owner";
+  const isAdmin = workspace.role === "admin";
   const path = `/api/workspaces/${workspace.id}/models`;
   const load = useCallback(
     () =>
@@ -91,7 +91,7 @@ export function OpenModels({
                       <Pill tone="ask">Not tested</Pill>
                     )}
                   </h3>
-                  {isOwner && (
+                  {isAdmin && (
                     <div className="buttons">
                       <Action
                         look="ghost"
@@ -136,7 +136,7 @@ export function OpenModels({
         );
       })}
       {problem && <p role="alert">{problem}</p>}
-      {isOwner &&
+      {isAdmin &&
         spending.canStoreKeys &&
         (open === "new" ? (
           <article className="card">

@@ -83,11 +83,11 @@ test("a list of choices expires", async (t) => {
   assert.deepEqual(await db.listChoices(pool, personId), []);
 });
 
-test("a member cannot connect a repository, even one they can write to", async (t) => {
+test("a maintainer cannot connect a repository, even one they can write to", async (t) => {
   const { pool, workspaceId } = await setup(t);
   const { actor: member } = await addMember(pool, "Other", 2);
   await pool.query(
-    "INSERT INTO member (workspace_id, person_id, role) VALUES ($1, $2, 'member')",
+    "INSERT INTO member (workspace_id, person_id, role) VALUES ($1, $2, 'maintainer')",
     [workspaceId, member.id],
   );
   const repository = {
@@ -99,7 +99,7 @@ test("a member cannot connect a repository, even one they can write to", async (
   await db.saveChoices(pool, member.id, [repository]);
   await assert.rejects(
     db.connectProject(pool, member.id, workspaceId, 5),
-    db.ProjectNotFound,
+    db.NotAllowed,
   );
   assert.deepEqual(await db.listProjects(pool, member.id, workspaceId), []);
 });

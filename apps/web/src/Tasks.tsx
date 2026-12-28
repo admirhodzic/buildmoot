@@ -18,7 +18,8 @@ import { Action, Avatar, plural, StagePill } from "./ui.tsx";
 /** The session's tasks in their order. Each has a page of its own. */
 export function Tasks({ isPlanning }: { isPlanning: boolean }) {
   const session = useSession();
-  const { list, details, projects, project, missingFor, send } = session;
+  const { list, details, projects, project, missingFor, send, canWork } =
+    session;
   const { tasks } = list;
   const [isAdding, setAdding] = useState(false);
   const done = tasks.filter(isFinished).length;
@@ -35,7 +36,7 @@ export function Tasks({ isPlanning }: { isPlanning: boolean }) {
       !missingFor(agent)
     );
   });
-  const choice = projects.length > 0 && (
+  const choice = canWork && projects.length > 0 && (
     <ProjectChoice
       projects={projects}
       value={project && project.id}
@@ -46,10 +47,11 @@ export function Tasks({ isPlanning }: { isPlanning: boolean }) {
     <div className="stack" onFocus={session.reloadProjects}>
       {tasks.length === 0 ? (
         <div className="empty">
-          <h2>Plan the work</h2>
+          <h2>{canWork ? "Plan the work" : "No tasks yet"}</h2>
           <p>
-            Let an agent draft the tasks, or add them yourself. To give an agent
-            a single task, mention it in the conversation.
+            {canWork
+              ? "Let an agent draft the tasks, or add them yourself. To give an agent a single task, mention it in the conversation."
+              : "Nobody has added tasks yet."}
           </p>
           {choice}
         </div>
@@ -70,7 +72,7 @@ export function Tasks({ isPlanning }: { isPlanning: boolean }) {
         </div>
       )}
       <ApprovePlan />
-      {startable.length > 1 && (
+      {canWork && startable.length > 1 && (
         <div className="decision">
           <p>
             Up to three runs work at the same time in a workspace, each in its
@@ -102,7 +104,7 @@ export function Tasks({ isPlanning }: { isPlanning: boolean }) {
           ))}
         </ol>
       )}
-      {isAdding ? (
+      {!canWork ? null : isAdding ? (
         <section className="card" aria-label="New task">
           <h2>New task</h2>
           <TaskEditor onClose={() => setAdding(false)} />
@@ -114,24 +116,26 @@ export function Tasks({ isPlanning }: { isPlanning: boolean }) {
           </Action>
         </div>
       )}
-      <PlanForm
-        key={tasks.length ? "again" : "first"}
-        agents={details.agents}
-        isFirst={tasks.length === 0}
-        hasGoal={details.goal.trim() !== ""}
-        obstacleFor={(agent) =>
-          missingFor(agent) ??
-          (isPlanning ? "An agent is already drafting a plan." : null)
-        }
-        busy={project === undefined}
-        isOnlyFiles={project === null}
-        onAsk={async (agentId, text) => {
-          const body = { projectId: project?.id ?? null, agentId, text };
-          if (!(await send("plan", body))) return false;
-          session.show({ name: "conversation" });
-          return true;
-        }}
-      />
+      {canWork && (
+        <PlanForm
+          key={tasks.length ? "again" : "first"}
+          agents={details.agents}
+          isFirst={tasks.length === 0}
+          hasGoal={details.goal.trim() !== ""}
+          obstacleFor={(agent) =>
+            missingFor(agent) ??
+            (isPlanning ? "An agent is already drafting a plan." : null)
+          }
+          busy={project === undefined}
+          isOnlyFiles={project === null}
+          onAsk={async (agentId, text) => {
+            const body = { projectId: project?.id ?? null, agentId, text };
+            if (!(await send("plan", body))) return false;
+            session.show({ name: "conversation" });
+            return true;
+          }}
+        />
+      )}
     </div>
   );
 }
@@ -179,7 +183,7 @@ function Row({ task, number }: { task: Task; number: number }) {
 
 /** Asks for an approval of every task that has none as it is now. */
 export function ApprovePlan() {
-  const { list, me, send } = useSession();
+  const { list, me, send, canWork } = useSession();
   const unapproved = list.tasks.filter(needsApproval);
   // What someone else just changed has to be on the screen for a moment before it can be approved.
   const news = JSON.stringify(asSeen(unapproved.filter((t) => t.by !== me.id)));
@@ -201,18 +205,20 @@ export function ApprovePlan() {
         </strong>{" "}
         No agent starts on it before a person has approved it.
       </p>
-      <div className="buttons">
-        <Action
-          icon="check"
-          look="primary"
-          disabled={read !== news}
-          onClick={() => send("plan/approve", { tasks: asSeen(unapproved) })}
-        >
-          {isPartly
-            ? `Approve ${n === 1 ? "this task" : `these ${n} tasks`}`
-            : `Approve the plan`}
-        </Action>
-      </div>
+      {canWork && (
+        <div className="buttons">
+          <Action
+            icon="check"
+            look="primary"
+            disabled={read !== news}
+            onClick={() => send("plan/approve", { tasks: asSeen(unapproved) })}
+          >
+            {isPartly
+              ? `Approve ${n === 1 ? "this task" : `these ${n} tasks`}`
+              : `Approve the plan`}
+          </Action>
+        </div>
+      )}
     </div>
   );
 }

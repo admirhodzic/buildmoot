@@ -20,9 +20,11 @@ import {
 } from "../../server/src/fake-github.ts";
 import type { AgentAdapter, AgentEvent } from "./agent.ts";
 import { agentKinds, type AgentKind } from "./agents.ts";
-import { createDockerSandbox } from "./docker.ts";
+import { sandboxesOf } from "./sandboxes.ts";
 import { runMerge } from "./merge.ts";
 import { runAgent } from "./run.ts";
+
+const { createSandbox } = await sandboxesOf(process.env);
 
 const { ANTHROPIC_API_KEY, OPENAI_API_KEY } = process.env;
 assert.ok(ANTHROPIC_API_KEY && OPENAI_API_KEY, "Set both keys");
@@ -90,7 +92,7 @@ async function setup(t: TestContext) {
       },
       ...{ allow: [], stop: new AbortController().signal, kinds },
       urlOf: (p) => `https://api.${p}.com`,
-      createSandbox: createDockerSandbox,
+      createSandbox,
     });
     const all = await events();
     const end = all.find(
@@ -122,7 +124,7 @@ async function setup(t: TestContext) {
         privateKey: fake.privateKey,
         ...{ url, apiUrl: url },
       },
-      createSandbox: createDockerSandbox,
+      createSandbox,
     }))!;
     await db.finishMerge(pool, "r1", job, result);
     return result;

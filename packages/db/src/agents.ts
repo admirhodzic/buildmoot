@@ -4,12 +4,13 @@ import {
   openModelId,
   PROVIDERS,
   type AgentSettings,
+  type Role,
   type WorkspaceAgent,
 } from "@buildmoot/shared";
 import { transaction, type Pool, type Transaction } from "./index.ts";
 import { ProjectNotFound } from "./projects.ts";
 import type { RunningAgent } from "./runs.ts";
-import { requireOwner } from "./spending.ts";
+import { checkRole, requireRole } from "./roles.ts";
 import { clean } from "./events.ts";
 
 /** Why settings cannot be saved like this, in words for people. */
@@ -46,14 +47,14 @@ export async function listAgents(
   return rows;
 }
 
-/** An owner adds an agent. Returns its id. */
+/** An admin adds an agent. Returns its id. */
 export async function createAgent(
   pool: Pool,
-  ownerId: string,
+  adminId: string,
   workspaceId: string,
   settings: AgentSettings,
 ): Promise<string> {
-  await requireOwner(pool, ownerId, workspaceId);
+  await requireRole(pool, adminId, workspaceId, "admin");
   return transaction(pool, async (client) => {
     const values = await check(client, workspaceId, settings);
     const { rows } = await client
@@ -67,15 +68,15 @@ export async function createAgent(
   });
 }
 
-/** An owner replaces an agent's settings. Runs that were asked for already keep the ones they had. */
+/** An admin replaces an agent's settings. Runs that were asked for already keep the ones they had. */
 export function changeAgent(
   pool: Pool,
-  ownerId: string,
+  adminId: string,
   agentId: string,
   settings: AgentSettings,
 ): Promise<void> {
   return transaction(pool, async (client) => {
-    const workspaceId = await lock(client, ownerId, agentId);
+    const workspaceId = await lock(client, adminId, agentId);
     const values = await check(client, workspaceId, settings);
     await client
       .query(
@@ -87,14 +88,14 @@ export function changeAgent(
   });
 }
 
-/** An owner removes an agent that has no work under way. What it did stays, with its name. */
+/** An admin removes an agent that has no work under way. What it did stays, with its name. */
 export function removeAgent(
   pool: Pool,
-  ownerId: string,
+  adminId: string,
   agentId: string,
 ): Promise<void> {
   return transaction(pool, async (client) => {
-    await lock(client, ownerId, agentId);
+    await lock(client, adminId, agentId);
     const { rows } = await client.query<{ name: string; busy: boolean }>(
       `SELECT name, EXISTS (SELECT FROM run WHERE agent_id = a.id AND status IN ('queued', 'running')) AS busy
        FROM agent a WHERE id = $1`,
@@ -114,15 +115,16 @@ export function removeAgent(
 /** Returns the agent's workspace. No new run can begin with it before the transaction ends. */
 async function lock(
   client: Transaction,
-  ownerId: string,
+  adminId: string,
   agentId: string,
 ): Promise<string> {
-  const { rows } = await client.query<{ workspace_id: string }>(
-    `SELECT a.workspace_id FROM agent a JOIN member m USING (workspace_id)
-     WHERE a.id = $1 AND m.person_id = $2 AND m.role = 'owner' AND a.removed_at IS NULL FOR UPDATE OF a`,
-    [agentId, ownerId],
+  const { rows } = await client.query<{ workspace_id: string; role: Role }>(
+    `SELECT a.workspace_id, m.role FROM agent a JOIN member m USING (workspace_id)
+     WHERE a.id = $1 AND m.person_id = $2 AND a.removed_at IS NULL FOR UPDATE OF a`,
+    [agentId, adminId],
   );
   if (!rows[0]) throw new ProjectNotFound();
+  checkRole(rows[0].role, "admin");
   return rows[0].workspace_id;
 }
 

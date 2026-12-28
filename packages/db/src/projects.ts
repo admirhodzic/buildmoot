@@ -3,8 +3,10 @@ import type {
   Project,
   ProjectSettings,
   RepositoryChoice,
+  Role,
 } from "@buildmoot/shared";
 import { transaction, type Pool } from "./index.ts";
+import { requireRole } from "./roles.ts";
 
 /** There is no such project or workspace, or the person may not do this to it. Callers cannot tell which. */
 export class ProjectNotFound extends Error {}
@@ -48,10 +50,23 @@ export async function listChoices(
   return rows;
 }
 
-const MEMBER =
-  "EXISTS (SELECT FROM member m WHERE m.workspace_id = p.workspace_id AND m.person_id = $1";
-const IS_MEMBER = `${MEMBER})`;
-const IS_OWNER = `${MEMBER} AND m.role = 'owner')`;
+const IS_MEMBER =
+  "EXISTS (SELECT FROM member m WHERE m.workspace_id = p.workspace_id AND m.person_id = $1)";
+
+/** Throws ProjectNotFound for someone outside the project's workspace, and NotAllowed if the role is too low. */
+async function requireRoleFor(
+  pool: Pool,
+  personId: string,
+  projectId: string,
+  needed: Role,
+): Promise<void> {
+  const { rows } = await pool.query<{ workspace_id: string }>(
+    "SELECT workspace_id FROM project WHERE id = $1",
+    [projectId],
+  );
+  if (!rows[0]) throw new ProjectNotFound();
+  await requireRole(pool, personId, rows[0].workspace_id, needed);
+}
 
 export async function listProjects(
   pool: Pool,
@@ -69,19 +84,18 @@ export async function listProjects(
   return rows;
 }
 
-/** An owner connects one of the repositories GitHub listed for them. Repeating it changes nothing. */
+/** An admin connects one of the repositories GitHub listed for them. Repeating it changes nothing. */
 export async function connectProject(
   pool: Pool,
   personId: string,
   workspaceId: string,
   githubId: number,
 ): Promise<void> {
+  await requireRole(pool, personId, workspaceId, "admin");
   const { rowCount } = await pool.query(
     `INSERT INTO project (workspace_id, github_id, installation_id, full_name, default_branch, setup_command)
-     SELECT m.workspace_id, c.github_id, c.installation_id, c.full_name, c.default_branch, ''
-     FROM repository_choice c JOIN member m ON m.person_id = c.person_id
-     WHERE c.person_id = $1 AND m.workspace_id = $2 AND m.role = 'owner'
-       AND c.github_id = $3 AND c.expires_at > now()
+     SELECT $2, c.github_id, c.installation_id, c.full_name, c.default_branch, ''
+     FROM repository_choice c WHERE c.person_id = $1 AND c.github_id = $3 AND c.expires_at > now()
      ON CONFLICT (workspace_id, github_id) DO UPDATE SET installation_id = excluded.installation_id,
        full_name = excluded.full_name, default_branch = excluded.default_branch`,
     [personId, workspaceId, githubId],
@@ -91,17 +105,19 @@ export async function connectProject(
 
 const tidyText = (text: string) => text.replaceAll("\0", "").toWellFormed();
 
+/** Only for maintainers and admins, because all agents follow this. */
 export async function changeProject(
   pool: Pool,
   personId: string,
   projectId: string,
   { setupCommand, checkCommand, autoReview, instructions }: ProjectSettings,
 ): Promise<void> {
+  await requireRoleFor(pool, personId, projectId, "maintainer");
   const { rowCount } = await pool.query(
-    `UPDATE project p SET setup_command = $3, check_command = $4, auto_review = $5, instructions = $6
-     WHERE p.id = $2 AND ${IS_OWNER}`,
+    `UPDATE project SET setup_command = $2, check_command = $3, auto_review = $4, instructions = $5
+     WHERE id = $1`,
     [
-      ...[personId, projectId, tidyText(setupCommand)],
+      ...[projectId, tidyText(setupCommand)],
       ...[tidyText(checkCommand), autoReview],
       tidyText(instructions).trim(),
     ],
@@ -114,11 +130,8 @@ export async function disconnectProject(
   personId: string,
   id: string,
 ): Promise<void> {
-  const { rowCount } = await pool.query(
-    `DELETE FROM project p WHERE p.id = $2 AND ${IS_OWNER}`,
-    [personId, id],
-  );
-  if (!rowCount) throw new ProjectNotFound();
+  await requireRoleFor(pool, personId, id, "admin");
+  await pool.query("DELETE FROM project WHERE id = $1", [id]);
 }
 
 /** Asks a runner to open the project in a sandbox, unless that is already waiting or under way. */
@@ -127,11 +140,7 @@ export async function requestCheckout(
   personId: string,
   id: string,
 ): Promise<void> {
-  const { rowCount } = await pool.query(
-    `SELECT FROM project p WHERE p.id = $2 AND ${IS_MEMBER}`,
-    [personId, id],
-  );
-  if (!rowCount) throw new ProjectNotFound();
+  await requireRoleFor(pool, personId, id, "editor");
   await pool.query(
     `INSERT INTO checkout (project_id) SELECT id FROM project WHERE id = $1
      ON CONFLICT (project_id) WHERE status IN ('queued', 'running') DO NOTHING`,

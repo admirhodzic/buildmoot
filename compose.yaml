@@ -30,7 +30,10 @@ services:
     profiles: [app]
     build: .
     command: ["apps/runner/src/main.ts"]
-    environment: *app
+    environment:
+      <<: *app
+      SANDBOX_PROVIDER: ${SANDBOX_PROVIDER:-}
+      E2B_API_KEY: ${E2B_API_KEY:-}
     depends_on: { database: { condition: service_healthy } }
 
 volumes:

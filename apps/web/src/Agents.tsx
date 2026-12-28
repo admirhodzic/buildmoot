@@ -33,14 +33,14 @@ interface Known {
   spending: Spending;
 }
 
-/** The workspace's agents. Only owners can change them, and everyone can see what they are told. */
+/** The workspace's agents. Only admins can change them, and everyone can see what they are told. */
 export function Agents({ workspace }: { workspace: Workspace }) {
   const [agents, setAgents] = useState<WorkspaceAgent[] | null>(null);
   const [known, setKnown] = useState<Known | null>(null);
   const [problem, setProblem] = useState("");
   /** The id of the agent that is being changed, or "new". */
   const [open, setOpen] = useState("");
-  const isOwner = workspace.role === "owner";
+  const isAdmin = workspace.role === "admin";
   const path = `/api/workspaces/${workspace.id}`;
 
   const load = useCallback(async () => {
@@ -98,7 +98,7 @@ export function Agents({ workspace }: { workspace: Workspace }) {
             key={id}
             settings={settings}
             known={known}
-            isOwner={isOwner}
+            isAdmin={isAdmin}
             onEdit={() => setOpen(id)}
             onPause={async (isPaused) => {
               const news = { ...settings, isPaused };
@@ -110,7 +110,7 @@ export function Agents({ workspace }: { workspace: Workspace }) {
           />
         ),
       )}
-      {isOwner &&
+      {isAdmin &&
         (open === "new" ? (
           <article className="card">
             <h3>New agent</h3>
@@ -153,14 +153,14 @@ function describe({ provider, model }: AgentSettings, models: OpenModel[]) {
 interface AgentCardProps {
   settings: AgentSettings;
   known: Known;
-  isOwner: boolean;
+  isAdmin: boolean;
   onEdit: () => void;
   onPause: (isPaused: boolean) => Promise<void>;
   onRemove: () => Promise<void>;
 }
 
 function AgentCard(props: AgentCardProps) {
-  const { settings, known, isOwner, onEdit, onPause, onRemove } = props;
+  const { settings, known, isAdmin, onEdit, onPause, onRemove } = props;
   const { name, provider, instructions, limit, isPaused } = settings;
   const { models, spending } = known;
   const hasKey = spending.keys.some((k) => k.provider === provider);
@@ -183,7 +183,7 @@ function AgentCard(props: AgentCardProps) {
             </p>
           </div>
         </div>
-        {isOwner && (
+        {isAdmin && (
           <div className="buttons">
             <Action look="ghost" onClick={onEdit} aria-label={`Edit ${name}`}>
               Edit
@@ -213,7 +213,7 @@ function AgentCard(props: AgentCardProps) {
         )}
       </div>
       {instructions && <LongText text={instructions} />}
-      {!hasKey && isOwner && (
+      {!hasKey && isAdmin && (
         <p className="help">
           {name} can start once you{" "}
           <a {...follow(settingsPath("models"))}>add {aKeyOf(provider)}</a>.

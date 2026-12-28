@@ -21,9 +21,11 @@ import {
 } from "../../server/src/fake-github.ts";
 import type { AgentAdapter, AgentEvent } from "./agent.ts";
 import type { AgentKind } from "./agents.ts";
-import { createDockerSandbox } from "./docker.ts";
+import { sandboxesOf } from "./sandboxes.ts";
 import { runMerge } from "./merge.ts";
 import { runAgent } from "./run.ts";
+
+const { createSandbox } = await sandboxesOf(process.env);
 
 /** Does what the scripts say, one for each run, and answers with what the script prints. */
 const scripted = (scripts: string[]): AgentKind => ({
@@ -86,7 +88,7 @@ async function setup(t: TestContext, settings: Partial<ProjectSettings> = {}) {
     ...{ allow: [], stop: new AbortController().signal },
     urlOf: () => "http://unused",
     kinds: { claude: scripted(scripts) },
-    createSandbox: createDockerSandbox,
+    createSandbox,
   };
   const events = () => db.readEvents(pool, actor.id, sessionId);
   /** Lets the agent of the run that waits do this. */

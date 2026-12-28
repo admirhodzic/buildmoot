@@ -162,7 +162,7 @@ test("people can rename a session, and then nothing else does", async (t) => {
   answers.push("Too late");
   await say(sessionId, "Look at the invoices.");
   await until(() => asked.length === 1);
-  // Not shortened, and ben is neither an owner nor needs to be one.
+  // Not shortened, and ben is neither an admin nor needs to be one.
   const long = `# 2. Invoices. ${"And more ".repeat(8)}`.trim();
   assert.equal(await rename(ben, ` ${long} `), 200);
   const chosen = await nameOf(sessionId);
@@ -213,7 +213,7 @@ test("a deleted session is gone at once for everyone who has it open", async (t)
   socket.onclose = ({ code }) => void (closed = code);
   await once(socket, "message");
   const path = `sessions/${sessionId}`;
-  assert.equal((await send(ana, "DELETE", path)).statusCode, 204); // an owner
+  assert.equal((await send(ana, "DELETE", path)).statusCode, 204); // an admin
   await until(() => closed > 0);
   assert.equal(closed, 4404);
   assert.equal(await nameOf(sessionId), undefined);
@@ -221,12 +221,12 @@ test("a deleted session is gone at once for everyone who has it open", async (t)
   assert.deepEqual(reports, []);
 });
 
-test("only whoever started a session and the owners can delete it", async (t) => {
+test("only whoever started a session and the admins can delete it", async (t) => {
   const { pool, ana, ben, send } = await setup(t);
   const sessionId = randomUUID();
   const { workspaceId, actor } = ana;
   await db.createSession(pool, { sessionId, key: "1", actor }, workspaceId, "");
   const r = await send(ben, "DELETE", `sessions/${sessionId}`);
-  assert.equal(r.statusCode, 409);
+  assert.equal(r.statusCode, 403);
   assert.match(r.json().error, /Only the person who started/);
 });

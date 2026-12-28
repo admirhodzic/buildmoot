@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import { test, type TestContext } from "node:test";
-import type { EventType } from "@buildmoot/shared";
+import type { Actor, EventType } from "@buildmoot/shared";
 import * as db from "./index.ts";
 import { addMember, addProject, createTestDatabase } from "./testing.ts";
 
@@ -108,7 +108,7 @@ test("a run whose runner crashed fails once and can be retried", async (t) => {
   const { pool, projectId, newSession } = await setup(t);
   const { request, events } = await newSession();
   await db.startRun(pool, request(), projectId, "Do it");
-  const job = (await db.claimRun(pool, "r1"))!;
+  const job = (await db.claimRun(pool, "r1", 37))!;
   await assert.rejects(db.retryRun(pool, request(), job.id), db.RunNotFound);
   await db.failAbandonedRuns(pool);
   assert.equal((await events("run.finished")).length, 0);
@@ -128,6 +128,12 @@ test("a run whose runner crashed fails once and can be retried", async (t) => {
   assert.ok(end?.type === "run.finished" && end.payload.status === "failed");
   assert.equal(end.payload.cost, 700); // what it had cost when it was last heard of
   assert.equal(end.payload.sandboxSeconds, 180);
+  const { rows } = await pool.query(
+    "SELECT sandbox_cost_micros::int AS cost FROM run WHERE id = $1",
+    [job.id],
+  );
+  assert.equal(rows[0].cost, 180 * 37); // for the server's operator only
+  assert.ok(!("sandboxCost" in end.payload));
   await assert.rejects(db.finishRun(pool, "r1", job, 2, done), db.RunEnded); // it was only slow
 
   const retry = await db.retryRun(pool, request(), job.id);
@@ -280,4 +286,114 @@ test("a run that is being stopped takes no messages, and other sessions cannot r
     db.sendToRun(pool, mine.request(), runId, "Hi", false),
     db.RunClosed,
   );
+});
+
+test("only its owner steers a locked run, and it can be handed over", async (t) => {
+  const {
+    pool,
+    actor: ana,
+    workspaceId,
+    projectId,
+    newSession,
+  } = await setup(t);
+  const [ben, cy, vic, eve] = [
+    (await addMember(pool, "Team", 2)).actor,
+    (await addMember(pool, "Team", 3)).actor,
+    (await addMember(pool, "Team", 4)).actor,
+    (await addMember(pool, "Other", 5)).actor,
+  ];
+  await db.changeRole(pool, ana.id!, workspaceId, 4, "viewer");
+  const { sessionId, events } = await newSession();
+  const by = (actor: Actor) => ({ sessionId, key: randomUUID(), actor });
+  const { runId } = await db.startRun(pool, by(ben), projectId, "Do it");
+  const other = await db.startRun(pool, by(cy), projectId, "Other");
+  const send = (who: Actor, text = "Hi") =>
+    db.sendToRun(pool, by(who), runId, text, false);
+  const refused = (attempt: Promise<unknown>, message?: RegExp) =>
+    assert.rejects(attempt, (e: Error) => {
+      if (message) assert.match(e.message, message);
+      return e instanceof db.RunLocked;
+    });
+
+  await send(cy); // everyone who may work can, at first
+  await assert.rejects(send(vic), db.NotAllowed);
+  await refused(db.lockRun(pool, by(cy), runId), /user2 owns this run/);
+  await refused(db.lockRun(pool, by(ana), runId), /user2 owns this run/);
+  await db.lockRun(pool, by(ben), runId);
+  await db.lockRun(pool, by(ben), runId); // twice is once
+  assert.equal((await events("run.locked")).length, 1);
+  await send(ben);
+  for (const who of [ana, cy]) {
+    await refused(send(who));
+    await refused(db.stopRun(pool, by(who), runId));
+  }
+  await refused(db.unlockRun(pool, by(cy), runId));
+  await db.postMessage(pool, by(cy), "I would do it like this"); // people still talk
+  await db.stopAllRuns(pool, by(ana));
+  assert.deepEqual(
+    (await events("run.finished")).map((e) => (e.payload as any).runId),
+    [other.runId],
+  );
+
+  const give = (who: Actor, to: Actor) =>
+    db.handOverRun(pool, by(who), runId, to.id!);
+  await refused(give(cy, cy), /user2 owns/);
+  await refused(give(ben, vic), /Only editors/);
+  await refused(give(ben, eve), /not in the workspace/);
+  await give(ben, cy);
+  await refused(send(ben));
+  await send(cy, "Go on");
+  const job = (await db.claimRun(pool, "r1"))!;
+  assert.deepEqual([job.owner, job.askedBy], ["user3", "user2"]);
+
+  // Its agent hears of the new owner. An admin helps when the owner is away.
+  const { rows } = await pool.query("SELECT last_seq FROM session");
+  await give(ana, ben);
+  const messages = await db.readRunMessages(pool, job, rows[0].last_seq);
+  assert.equal(messages[0]!.from, "the Buildmoot system");
+  assert.match(messages[0]!.text, /^user2 owns this run now/);
+  assert.equal(messages.length, 1);
+  await db.unlockRun(pool, by(ana), runId);
+  await send(cy);
+
+  await db.lockRun(pool, by(ben), runId);
+  await db.finishRun(pool, "r1", job, 1, done);
+  await refused(give(ben, cy), /has ended/);
+  // The lock was for the run. What it did is for everyone who may work.
+  await db.retryRun(pool, by(cy), runId).catch((e: Error) => {
+    assert.ok(!(e instanceof db.RunLocked));
+  });
+});
+
+test("nothing starts in the name of someone who may not work any more", async (t) => {
+  const {
+    pool,
+    actor: ana,
+    workspaceId,
+    projectId,
+    newSession,
+  } = await setup(t);
+  const { actor: ben } = await addMember(pool, "Team", 2);
+  await pool.query("UPDATE project SET auto_review = true");
+  const { sessionId, events } = await newSession();
+  const changes = { files: 1, added: 1, removed: 0, patch: Buffer.from("x") };
+  for (const [role, runs] of [
+    ["editor", 2],
+    ["viewer", 3],
+  ] as const) {
+    await db.changeRole(pool, ana.id!, workspaceId, 2, "editor");
+    const request = { sessionId, key: randomUUID(), actor: ben };
+    await db.startRun(pool, request, projectId, "Do it");
+    const job = (await db.claimRun(pool, "r1"))!;
+    const payload = { commit: "a".repeat(40) };
+    await db.recordProgress(pool, "r1", job, 1, {
+      ...({ type: "run.started", payload } as const),
+    });
+    await db.changeRole(pool, ana.id!, workspaceId, 2, role);
+    await db.finishRun(pool, "r1", job, 2, { ...done, changes });
+    assert.equal((await events("run.requested")).length, runs);
+    await pool.query(
+      "UPDATE run SET status = 'failed' WHERE status = 'queued'",
+    );
+  }
 });

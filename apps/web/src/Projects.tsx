@@ -4,7 +4,9 @@ import {
   type Checkout,
   type Project,
   type ProjectSettings,
+  hasRole,
   type RepositoryChoices,
+  type Role,
   type Workspace,
 } from "@buildmoot/shared";
 import { api, messageOf } from "./api.ts";
@@ -33,7 +35,7 @@ interface ProjectsProps {
 export function Projects({ workspace, choosing }: ProjectsProps) {
   const [projects, setProjects] = useState<Project[] | null>(null);
   const [problem, setProblem] = useState("");
-  const isOwner = workspace.role === "owner";
+  const { role } = workspace;
   const path = `/api/workspaces/${workspace.id}/projects`;
 
   const load = useCallback(
@@ -68,9 +70,9 @@ export function Projects({ workspace, choosing }: ProjectsProps) {
       {problem && <p role="alert">{problem}</p>}
       {projects?.length === 0 && <p>No repositories are connected yet.</p>}
       {projects?.map((p) => (
-        <ProjectCard key={p.id} project={p} isOwner={isOwner} act={act} />
+        <ProjectCard key={p.id} project={p} role={role} act={act} />
       ))}
-      {isOwner && projects && (
+      {role === "admin" && projects && (
         <Connect
           connected={projects.map((p) => p.fullName)}
           choosing={choosing}
@@ -83,11 +85,12 @@ export function Projects({ workspace, choosing }: ProjectsProps) {
 
 interface CardProps {
   project: Project;
-  isOwner: boolean;
+  role: Role;
   act: (method: string, url: string, body?: object) => Promise<void>;
 }
 
-function ProjectCard({ project, isOwner, act }: CardProps) {
+function ProjectCard({ project, role, act }: CardProps) {
+  const mayChange = hasRole(role, "maintainer");
   const { checkout } = project;
   const { setupCommand, checkCommand, autoReview, instructions } = project;
   const saved = { setupCommand, checkCommand, autoReview, instructions };
@@ -100,7 +103,7 @@ function ProjectCard({ project, isOwner, act }: CardProps) {
     <article className="card">
       <div className="row">
         <h3>{project.fullName}</h3>
-        {isOwner && (
+        {role === "admin" && (
           <Action
             look="ghost"
             onClick={async () => {
@@ -130,7 +133,7 @@ function ProjectCard({ project, isOwner, act }: CardProps) {
             value={draft.setupCommand}
             onChange={(e) => set({ setupCommand: e.target.value })}
             placeholder="npm ci"
-            readOnly={!isOwner}
+            readOnly={!mayChange}
             maxLength={2000}
             spellCheck={false}
           />
@@ -145,7 +148,7 @@ function ProjectCard({ project, isOwner, act }: CardProps) {
             value={draft.checkCommand}
             onChange={(e) => set({ checkCommand: e.target.value })}
             placeholder="npm test"
-            readOnly={!isOwner}
+            readOnly={!mayChange}
             maxLength={2000}
             spellCheck={false}
           />
@@ -160,7 +163,7 @@ function ProjectCard({ project, isOwner, act }: CardProps) {
             onChange={(e) => set({ instructions: e.target.value })}
             rows={3}
             placeholder="Add a line to CHANGELOG.md for every change that users notice."
-            readOnly={!isOwner}
+            readOnly={!mayChange}
             maxLength={MAX_INSTRUCTIONS}
           />
           <span className="help">
@@ -173,7 +176,7 @@ function ProjectCard({ project, isOwner, act }: CardProps) {
             type="checkbox"
             className="switch"
             checked={draft.autoReview}
-            disabled={!isOwner}
+            disabled={!mayChange}
             onChange={(e) => set({ autoReview: e.target.checked })}
           />
           <span>
@@ -184,7 +187,7 @@ function ProjectCard({ project, isOwner, act }: CardProps) {
             </span>
           </span>
         </label>
-        {changed && (
+        {changed && mayChange && (
           <div className="buttons">
             <button className="button primary">Save</button>
             <Action look="ghost" onClick={() => setDraft(saved)}>
@@ -200,12 +203,14 @@ function ProjectCard({ project, isOwner, act }: CardProps) {
             {checkout?.commit && ` at ${checkout.commit.slice(0, 7)}`}
           </Pill>
         </span>
-        <Action
-          disabled={isActive(project) || changed}
-          onClick={() => act("POST", `${path}/checkouts`)}
-        >
-          Try in a sandbox
-        </Action>
+        {hasRole(role, "editor") && (
+          <Action
+            disabled={isActive(project) || changed}
+            onClick={() => act("POST", `${path}/checkouts`)}
+          >
+            Try in a sandbox
+          </Action>
+        )}
       </div>
       {checkout?.problem && <p role="alert">{checkout.problem}</p>}
       {checkout?.output && (

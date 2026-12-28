@@ -1,5 +1,8 @@
 /** The backend answers these with a reason that is written for people. */
-const EXPLAINED = new Set([409, 422, 503]);
+const EXPLAINED = new Set([403, 409, 422, 503]);
+
+/** The page offered something that the person may not do, so their role is probably another one now. */
+export const ROLE_CHANGED = "buildmoot-role-changed";
 
 export class NotFound extends Error {}
 /** The backend gave a reason, and would give it again. */
@@ -22,6 +25,7 @@ export async function api<T = void>(
     throw new Error("Buildmoot is not responding. Please try again.");
   });
   if (r.status === 401) location.reload(); // signed out somewhere else
+  if (r.status === 403) dispatchEvent(new Event(ROLE_CHANGED));
   if (r.status === 404)
     throw new NotFound("This is no longer there, or you may not change it.");
   if (

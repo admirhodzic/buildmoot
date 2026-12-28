@@ -23,9 +23,11 @@ import {
 } from "../../server/src/fake-github.ts";
 import { REPOSITORY } from "./checkout.ts";
 import type { AgentKind } from "./agents.ts";
-import { createDockerSandbox } from "./docker.ts";
+import { sandboxesOf } from "./sandboxes.ts";
 import { runAgent, type RunContext } from "./run.ts";
-import type { Sandbox } from "./sandbox.ts";
+import type { Sandbox, SandboxOptions } from "./sandbox.ts";
+
+const { createSandbox } = await sandboxesOf(process.env);
 
 export interface RealAgent extends AgentKind {
   name: string;
@@ -141,7 +143,7 @@ export async function testAgent(real: RealAgent): Promise<void> {
       urlOf: () => real.url,
       minutes: 2,
       stop: new AbortController().signal,
-      createSandbox: createDockerSandbox,
+      createSandbox,
       kinds: { [real.kind]: real },
     };
   });
@@ -164,8 +166,8 @@ export async function testAgent(real: RealAgent): Promise<void> {
       inspect: (sandbox: Sandbox, updates: string[]) => Promise<void>,
       prepare = "true",
     ) =>
-    async (options: Parameters<typeof createDockerSandbox>[0]) => {
-      const sandbox = await createDockerSandbox(options);
+    async (options: SandboxOptions) => {
+      const sandbox = await createSandbox(options);
       const updates: string[] = [];
       const start: Sandbox["start"] = (command, settings) => {
         const all = ["sh", "-c", `${prepare}\nexec "$@"`, "sh", ...command];

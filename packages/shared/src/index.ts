@@ -6,6 +6,7 @@ export * from "./mentions.ts";
 export * from "./names.ts";
 export * from "./people.ts";
 export * from "./projects.ts";
+export * from "./roles.ts";
 export * from "./spending.ts";
 export { planId, readPlan, type Plan, type Planning } from "./plan.ts";
 export * from "./review.ts";

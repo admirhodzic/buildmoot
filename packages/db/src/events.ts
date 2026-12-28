@@ -6,10 +6,12 @@ import type {
   SessionDetails,
   SessionEvent,
   SessionSummary,
+  Role,
 } from "@buildmoot/shared";
-import { shortName } from "@buildmoot/shared";
+import { hasRole, shortName } from "@buildmoot/shared";
 import { checkFiles } from "./files.ts";
 import { transaction, type Pool, type Transaction } from "./index.ts";
+import { checkRole, NotAllowed, roleIn } from "./roles.ts";
 import type { Vault } from "./spending.ts";
 
 /** The session does not exist, or the person is not in its workspace. Callers cannot tell which. */
@@ -30,6 +32,8 @@ export interface Command {
   key: string;
   /** A person must be in the session's workspace. Agents and the system are trusted callers. */
   actor: Actor;
+  /** The role that a person needs for this. Most things are for editors. */
+  needs?: Role;
   /** What was asked. A repeat must ask for the same thing. */
   name: string;
   input: object;
@@ -38,6 +42,8 @@ export interface Command {
 export interface CommandContext {
   /** For updating current state. Saved together with the events, or not at all. */
   client: Transaction;
+  /** What the person may do. Null for agents and the system. */
+  role: Role | null;
   /** Adds an event and returns its number. */
   append<T extends EventType>(
     type: T,
@@ -64,14 +70,19 @@ export function runCommand<R extends object>(
 
 async function runLocked<R extends object>(
   client: Transaction,
-  { sessionId, key, actor, name, input }: Command,
+  { sessionId, key, actor, name, input, needs = "editor" }: Command,
   work: (context: CommandContext) => Promise<R>,
 ): Promise<R> {
   const session = await client.query<{ last_seq: number }>(
-    `SELECT last_seq FROM session s WHERE id = $1 AND ($2::uuid IS NULL OR ${IS_MEMBER}) FOR UPDATE`,
-    [sessionId, actor.type === "person" ? actor.id : null],
+    "SELECT last_seq FROM session WHERE id = $1 FOR UPDATE",
+    [sessionId],
   );
   if (!session.rows[0]) throw new SessionNotFound();
+  // Only now, because the role can change while this waits for the lock.
+  const isPerson = actor.type === "person";
+  const role = isPerson ? await roleIn(client, actor.id, sessionId) : null;
+  if (isPerson && !role) throw new SessionNotFound();
+  if (role) checkRole(role, needs);
   let seq = session.rows[0].last_seq;
 
   const request = toJson({ name, actor, input });
@@ -85,7 +96,7 @@ async function runLocked<R extends object>(
   }
 
   const result = await work({
-    client,
+    ...{ client, role },
     async append(type, payload, causedBy, by = actor) {
       const next = ++seq;
       await client.query(
@@ -154,7 +165,8 @@ export function postMessage(
   files: FileRef[] = [],
 ): Promise<{ seq: number }> {
   const input = { text, ...(files.length && { files }) };
-  const command = { ...request, name: "postMessage", input };
+  const needs = "viewer" as const;
+  const command = { ...request, name: "postMessage", input, needs };
   return runCommand(pool, command, async ({ client, append }) => {
     await checkFiles(client, request.sessionId, files);
     return { seq: await append("message.posted", input) };
@@ -162,8 +174,8 @@ export function postMessage(
 }
 
 /**
- * Deletes a session with everything in it, for good. Whoever started it can do that, and the owners of
- * its workspace. What is on GitHub stays there.
+ * Deletes a session with everything in it, for good. Its workspace's admins can do that, and
+ * whoever started it. What is on GitHub stays there.
  */
 export function deleteSession(
   pool: Pool,
@@ -172,16 +184,19 @@ export function deleteSession(
 ): Promise<void> {
   return transaction(pool, async (client) => {
     // Nothing new can start in the session while its row is locked.
-    const { rows } = await client.query<{ may: boolean }>(
-      `SELECT EXISTS (SELECT FROM member m WHERE m.workspace_id = s.workspace_id AND m.person_id = $2 AND m.role = 'owner')
-         OR EXISTS (SELECT FROM event WHERE session_id = s.id AND seq = 1 AND actor_id = $2::text) AS may
+    const { rows } = await client.query<{ role: Role; started: boolean }>(
+      `SELECT (SELECT role FROM member m WHERE m.workspace_id = s.workspace_id AND m.person_id = $2) AS role,
+         EXISTS (SELECT FROM event WHERE session_id = s.id AND seq = 1 AND actor_id = $2::text) AS started
        FROM session s WHERE id = $1 AND ${IS_MEMBER} FOR UPDATE`,
       [sessionId, personId],
     );
     if (!rows[0]) throw new SessionNotFound();
-    if (!rows[0].may)
-      throw new CannotDelete(
-        "Only the person who started this session and the workspace's owners can delete it.",
+    const { role, started } = rows[0];
+    checkRole(role, "editor");
+    if (!started && !hasRole(role, "admin"))
+      throw new NotAllowed(
+        "admin",
+        "Only the person who started this session and the workspace's admins can delete it.",
       );
     const { rowCount } = await client.query(
       `SELECT FROM run WHERE session_id = $1 AND status IN ('queued', 'running')
@@ -348,6 +363,7 @@ export async function readSession(
           p.id IN (SELECT responsible_id FROM task WHERE session_id = s.id) OR
           p.id::text IN (SELECT actor_id FROM event WHERE session_id = s.id AND actor_type = 'person')) AS people,
        (SELECT json_agg(person_id) FROM member WHERE workspace_id = w.id) AS members,
+       (SELECT coalesce(json_agg(person_id), '[]') FROM member WHERE workspace_id = w.id AND role <> 'viewer') AS editors,
        (SELECT json_agg(json_build_object('id', a.id, 'name', a.name, 'provider', a.provider,
           'isPaused', a.paused, 'isReadOnly', a.read_only) ORDER BY a.created_at, a.id)
         FROM agent a WHERE a.workspace_id = w.id AND a.removed_at IS NULL) AS agents,
@@ -369,6 +385,7 @@ export async function readSession(
     workspace: session.workspace,
     people: session.people,
     members: session.members,
+    editors: session.editors,
     agents: session.agents ?? [],
     formerAgents: session.former_agents ?? {},
     projectId: session.project_id,

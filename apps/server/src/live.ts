@@ -8,6 +8,7 @@ import {
   markPresent,
   readEvents,
   readTyped,
+  roleIn,
   sendCursor,
   SessionNotFound,
   watchSessions,
@@ -156,9 +157,11 @@ export function createLive(
         if (isDue) await markPresent(pool, me.id, sessionId, connectionId);
         const events = await readEvents(pool, me.id, sessionId, last, PAGE);
         const present = await listPresent(pool, sessionId);
+        const role = await roleIn(pool, me.id, sessionId);
+        if (!role) throw new SessionNotFound();
         last = events.at(-1)?.seq ?? last;
         const more = events.length === PAGE;
-        await send(socket, { events, present, more });
+        await send(socket, { events, present, role, more });
         return more;
       },
       leave: () => markAbsent(pool, connectionId),
@@ -193,7 +196,8 @@ export function createLive(
         if (!personId) return;
         if (client)
           await sendCursor(pool, fileId, { client, personId, range: null });
-        const actor = { type: "person", id: personId } as const;
+        // Whoever left may only have read it, or may not write any more. What was typed still counts.
+        const actor = { type: "system", id: "buildmoot" } as const;
         if (closed) return;
         setTimeout(() => {
           if (closed || files.has(fileId)) return;

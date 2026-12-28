@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   dollars,
+  hasRole,
   shortName,
   type Me,
   type SessionDetails,
@@ -39,6 +40,7 @@ import {
 const NOTHING: LiveState = {
   events: [],
   present: [],
+  role: null,
   isLoaded: false,
   isConnected: false,
 };
@@ -99,12 +101,29 @@ interface SessionProps {
   onWorkspace: (id: string) => void;
   /** Tells it that the session has another name now. */
   onRenamed: () => void;
+  /** Tells it that this person has another role now. */
+  onRole: () => void;
 }
 
 export function Session(props: SessionProps) {
-  const { id, view, me, onWorkspace, onRenamed } = props;
+  const { id, view, me, onWorkspace, onRenamed, onRole } = props;
   const session = useLiveSession(id);
-  const { live, details, problem, isGone } = session;
+  const { live, problem, isGone, loadDetails } = session;
+  // The connection says at once when the role changes.
+  const { role } = live;
+  const details = useMemo(() => {
+    const { details } = session;
+    if (!details || !role) return details;
+    return { ...details, workspace: { ...details.workspace, role } };
+  }, [session.details, role]);
+  const hasNewRole = Boolean(
+    role && session.details && role !== session.details.workspace.role,
+  );
+  useEffect(() => {
+    if (!hasNewRole) return;
+    void loadDetails();
+    onRole();
+  }, [hasNewRole, loadDetails, onRole]);
   const isLoaded = live.isLoaded && details !== null && !isGone;
   const workspaceId = details?.workspace.id;
   useEffect(() => {
@@ -114,7 +133,7 @@ export function Session(props: SessionProps) {
     return (
       <Loaded
         {...{ me, view, live, details, onRenamed }}
-        onNewName={session.loadDetails}
+        onNewName={loadDetails}
       />
     );
   return (
@@ -141,6 +160,8 @@ interface LoadedProps {
 function Loaded(props: LoadedProps) {
   const { me, view, live, details, onNewName, onRenamed } = props;
   const { id } = details;
+  const { role } = details.workspace;
+  const canWork = hasRole(role, "editor");
   const { events } = live;
   const conversation = useMemo(() => toConversation(events), [events]);
   const list = useMemo(() => toTasks(events), [events]);
@@ -190,6 +211,7 @@ function Loaded(props: LoadedProps) {
     details.agents.some((a) => a.id === person);
   const isNew =
     conversation.items.some((i) => !isKnown(i.by)) ||
+    runs.some((run) => !isKnown(run.owner)) ||
     tasks.some((t) => ![t.by, t.responsible, t.approved?.by].every(isKnown));
   useEffect(() => {
     if (isNew) void onNewName();
@@ -200,7 +222,9 @@ function Loaded(props: LoadedProps) {
   const context: SessionContext = {
     ...{ details, name, me, conversation, list, files, projects },
     ...{ project, setProject, fail: setProblem },
-    ...{ show, reloadProjects: () => (load(), void onNewName()) },
+    ...{ role, canWork, show, reload: () => void onNewName() },
+    maySteer: (run) => canWork && (!run.isLocked || run.owner === me.id),
+    reloadProjects: () => (load(), void onNewName()),
     missingFor: (agent) =>
       missingFor(agent) ??
       (projects.length > 0 && !project
@@ -290,13 +314,12 @@ function Loaded(props: LoadedProps) {
             <span className="cost" title="What the models have cost so far">
               {dollars(conversation.cost)}
             </span>
-            <StopAll />
-            <SessionMenu
-              canDelete={
-                details.workspace.role === "owner" ||
-                events[0]?.actor.id === me.id
-              }
-            />
+            {canWork && <StopAll />}
+            {canWork && (
+              <SessionMenu
+                canDelete={role === "admin" || events[0]?.actor.id === me.id}
+              />
+            )}
           </div>
         </PageHeader>
         {isOffline && (
@@ -395,8 +418,10 @@ function Loaded(props: LoadedProps) {
 }
 
 function StopAll() {
-  const { conversation, list, send } = useSession();
-  const { active, runs } = conversation;
+  const { conversation, list, send, maySteer } = useSession();
+  const { runs } = conversation;
+  const active = conversation.active.filter(maySteer);
+  const locked = conversation.active.length - active.length;
   const scheduled = list.tasks.filter((t) => t.startBy).length;
   const approved = runs.filter((run) => run.approval).length;
   if (!active.length && !approved) return null;
@@ -411,7 +436,7 @@ function StopAll() {
     ].filter(Boolean);
     const question = {
       title: `Stop all work in this session?`,
-      text: `${plural(active.length, "run")} will be stopped. ${also.length ? `${also.join(", and ")}. ` : ""}What agents have changed so far is kept.`,
+      text: `${plural(active.length, "run")} will be stopped. ${also.length ? `${also.join(", and ")}. ` : ""}What agents have changed so far is kept.${locked ? ` ${plural(locked, "locked run")} of others will go on.` : ""}`,
       action: "Stop everything",
     };
     if (active.length + also.length > 1 && !(await confirmed(question))) return;
@@ -430,7 +455,7 @@ function StopAll() {
   );
 }
 
-/** Everyone can rename a session. Only its starter and owners can delete it. */
+/** Whoever may work in it can rename a session. Only its starter and admins can delete it. */
 function SessionMenu({ canDelete }: { canDelete: boolean }) {
   const [isRenaming, setRenaming] = useState(false);
   const { conversation, details, fail, name } = useSession();

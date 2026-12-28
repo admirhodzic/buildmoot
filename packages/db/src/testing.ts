@@ -75,10 +75,10 @@ export async function addMember(
 
 export const testVault = createVault(Buffer.alloc(32, 7).toString("base64"))!;
 
-/** Connects a repository to a workspace, as its owner would. */
+/** Connects a repository to a workspace, as its admin would. */
 export async function addProject(
   pool: Pool,
-  ownerId: string,
+  adminId: string,
   workspaceId: string,
   repository: Repository = {
     githubId: 100,
@@ -87,10 +87,10 @@ export async function addProject(
     defaultBranch: "main",
   },
 ): Promise<string> {
-  await saveKey(pool, testVault, ownerId, workspaceId, "anthropic", "test-key"); // runs need one
-  await saveChoices(pool, ownerId, [repository]);
-  await connectProject(pool, ownerId, workspaceId, repository.githubId);
-  const projects = await listProjects(pool, ownerId, workspaceId);
+  await saveKey(pool, testVault, adminId, workspaceId, "anthropic", "test-key"); // runs need one
+  await saveChoices(pool, adminId, [repository]);
+  await connectProject(pool, adminId, workspaceId, repository.githubId);
+  const projects = await listProjects(pool, adminId, workspaceId);
   const { id } = projects.find((p) => p.fullName === repository.fullName)!;
   // Most tests are not about reviews, and would find one more run than they asked for.
   await pool.query("UPDATE project SET auto_review = false WHERE id = $1", [

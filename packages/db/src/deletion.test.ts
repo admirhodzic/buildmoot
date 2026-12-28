@@ -111,7 +111,7 @@ test("a deleted session leaves nothing behind, and others stay whole", async (t)
   );
   await assert.rejects(remove(ben), db.SessionNotFound);
 
-  // Owners can delete what others started.
+  // Admins can delete what others started.
   const [other] = await db.listSessions(pool, ana.id, workspaceId);
   await db.deleteSession(pool, ana.id, other!.id);
   assert.deepEqual(await db.listSessions(pool, ana.id, workspaceId), []);

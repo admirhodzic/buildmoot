@@ -196,14 +196,16 @@ test("a start that waits can be cancelled, needs an approval, and says why it ca
     ...{ responsible: null, agentId, waitsFor: [a] },
   };
   await db.changeTask(pool, by(ana), c, 1, news);
-  await pool.query("DELETE FROM member WHERE person_id = $1", [ben.id]);
+  await pool.query("UPDATE member SET role = 'viewer' WHERE person_id = $1", [
+    ben.id,
+  ]);
   const first = await work();
   await finish(first, "a");
   await s.join(first, "a");
   assert.equal(await claim(), null);
   const last = (await events()).at(-1)!;
   assert.ok(last.type === "task.start_cancelled" && last.payload.taskId === d);
-  assert.match(last.payload.problem!, /not in the workspace/);
+  assert.match(last.payload.problem!, /may not start work/);
   await db.approvePlan(pool, by(ana), [{ taskId: c, version: 2 }]);
   assert.equal((await work()).task, "C2");
   const types = (await events()).map((e) => e.type);

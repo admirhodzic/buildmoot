@@ -33,7 +33,7 @@ function useFollowEnd(isShown: boolean, content: unknown) {
 
 /** What people and agents said and did, oldest first. */
 export function Thread({ isShown }: { isShown: boolean }) {
-  const { conversation, details, name, nameOf: person } = useSession();
+  const { conversation, details, name, canWork, nameOf: person } = useSession();
   const { box, onScroll } = useFollowEnd(isShown, conversation);
   const { items } = conversation;
   const goal = details.goal.trim();
@@ -51,8 +51,10 @@ export function Thread({ isShown }: { isShown: boolean }) {
       )}
       {items.length === 0 && (
         <p className="empty">
-          Nothing has happened yet. Write to people here, or mention an agent to
-          give it a task. You can also attach files, or drop them here.
+          Nothing has happened yet. Write to people here
+          {canWork &&
+            ", or mention an agent to give it a task. You can also attach files, or drop them here"}
+          .
         </p>
       )}
       <ol aria-label="Conversation">
@@ -201,7 +203,7 @@ function Line(props: {
 
 function Noted({ note }: { note: Note }) {
   const { nameOf: person, list, details } = useSession();
-  const { what, run, by, at, merge } = note;
+  const { what, run, by, at, merge, to } = note;
   const name = nameOf(run, list.tasks);
   const task = run.taskId ? (
     <a {...follow(sessionPath(details.id, { name: "task", id: run.taskId }))}>
@@ -210,6 +212,20 @@ function Noted({ note }: { note: Note }) {
   ) : (
     name
   );
+  if (what === "handed over")
+    return (
+      <Line icon="play" at={at}>
+        {person(by)}{" "}
+        {to === by ? "took over" : `made ${person(to)} the owner of`}{" "}
+        {run.agent}’s run on {task}
+      </Line>
+    );
+  if (what === "locked" || what === "unlocked")
+    return (
+      <Line icon="lock" at={at}>
+        {person(by)} {what} {run.agent}’s run on {task}
+      </Line>
+    );
   if (what === "approved")
     return (
       <Line icon="check" at={at}>

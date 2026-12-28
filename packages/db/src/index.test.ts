@@ -35,6 +35,8 @@ test("several processes can migrate at once, and each migration runs once", asyn
     "0017_files.sql",
     "0018_sessions.sql",
     "0019_agent_settings.sql",
+    "0020_sandbox_cost.sql",
+    "0021_roles.sql",
   ]);
   assert.deepEqual(await migrate(pool), []);
 });

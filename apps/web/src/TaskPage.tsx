@@ -4,6 +4,7 @@ import { useSession } from "./context.ts";
 import type { Run } from "./conversation.ts";
 import { follow, sessionPath } from "./navigation.ts";
 import { Facts, Made, statusOf, Steps } from "./RunCard.tsx";
+import { Owner, OwnerMenu } from "./RunOwner.tsx";
 import { LABELS, TaskEditor } from "./TaskForm.tsx";
 import {
   clashesOf,
@@ -34,7 +35,7 @@ const allOf = new Intl.ListFormat("en");
 /** Everything about one task: what to decide now, what was changed, and what it says. */
 export function TaskPage({ id }: { id: string }) {
   const session = useSession();
-  const { list, details, nameOf, send, runsOf } = session;
+  const { list, details, nameOf, send, runsOf, canWork } = session;
   const { tasks, removed } = list;
   const [isEditing, setEditing] = useState(false);
   const index = tasks.findIndex((t) => t.id === id);
@@ -47,7 +48,7 @@ export function TaskPage({ id }: { id: string }) {
       All tasks
     </a>
   );
-  if (isEditing)
+  if (isEditing && canWork)
     return (
       <section className="stack" aria-label="Edit task">
         <h2>Edit task</h2>
@@ -92,27 +93,32 @@ export function TaskPage({ id }: { id: string }) {
     <article className="stack task-page">
       <div className="row">
         {back}
-        <div className="buttons">
-          <Action icon="edit" look="ghost" onClick={() => setEditing(true)}>
-            Edit
-          </Action>
-          <Menu label="More about this task">
-            <button disabled={index === 0} onClick={() => void move(index - 1)}>
-              Move up
-            </button>
-            <button
-              disabled={index === tasks.length - 1}
-              onClick={() => void move(index + 1)}
-            >
-              Move down
-            </button>
-            {!task.status && (
-              <button className="danger" onClick={() => void remove()}>
-                Remove
+        {canWork && (
+          <div className="buttons">
+            <Action icon="edit" look="ghost" onClick={() => setEditing(true)}>
+              Edit
+            </Action>
+            <Menu label="More about this task">
+              <button
+                disabled={index === 0}
+                onClick={() => void move(index - 1)}
+              >
+                Move up
               </button>
-            )}
-          </Menu>
-        </div>
+              <button
+                disabled={index === tasks.length - 1}
+                onClick={() => void move(index + 1)}
+              >
+                Move down
+              </button>
+              {!task.status && (
+                <button className="danger" onClick={() => void remove()}>
+                  Remove
+                </button>
+              )}
+            </Menu>
+          </div>
+        )}
       </div>
       <header>
         <h2>
@@ -152,8 +158,16 @@ interface NextStepProps {
 /** What happens now or what a person has to do, with the buttons for it. */
 function NextStep({ task, stage, runs }: NextStepProps) {
   const session = useSession();
-  const { list, details, nameOf, send, projects, project, missingFor } =
-    session;
+  const {
+    list,
+    details,
+    nameOf,
+    send,
+    projects,
+    project,
+    missingFor,
+    canWork,
+  } = session;
   const { tasks } = list;
   const run = runs.at(-1);
   const isOpen = needsApproval(task);
@@ -167,7 +181,7 @@ function NextStep({ task, stage, runs }: NextStepProps) {
   const approval = isOpen && (
     <>
       <ApprovePlan />
-      {others && (
+      {others && canWork && (
         <p className="help">
           This approves everything in the plan that is not approved yet.{" "}
           <a {...follow(sessionPath(details.id, { name: "tasks" }))}>
@@ -187,23 +201,29 @@ function NextStep({ task, stage, runs }: NextStepProps) {
               ? `Waiting for a free place. At most three runs work at once in a workspace.`
               : `${run!.agent} is ${run!.because === "conflict" ? "resolving the conflict" : run!.revises ? "improving this" : "working on this"}`}
           </strong>
-          <Facts run={run!} />
+          <span className="row">
+            <Owner run={run!} />
+            <Facts run={run!} />
+          </span>
         </div>
         <Setback run={run!} runs={runs} />
         <Steps run={run!} />
         <div className="buttons">
-          {!run!.stopping && (
+          {!run!.stopping && session.maySteer(run!) && (
             <Action icon="chat" onClick={() => session.writeTo(run!)}>
               Message {run!.agent}
             </Action>
           )}
-          <Action
-            look="ghost"
-            disabled={run!.stopping}
-            onClick={() => send(`runs/${run!.runId}/stop`)}
-          >
-            {run!.stopping ? "Stopping…" : "Stop this run"}
-          </Action>
+          {session.maySteer(run!) && (
+            <Action
+              look="ghost"
+              disabled={run!.stopping}
+              onClick={() => send(`runs/${run!.runId}/stop`)}
+            >
+              {run!.stopping ? "Stopping…" : "Stop this run"}
+            </Action>
+          )}
+          <OwnerMenu run={run!} />
         </div>
       </div>
     );
@@ -219,14 +239,16 @@ function NextStep({ task, stage, runs }: NextStepProps) {
           </strong>{" "}
           Approved by {nameOf(by)}, <Time at={at} />.
         </p>
-        <div className="buttons">
-          <Action
-            icon="undo"
-            onClick={() => send(`runs/${run!.runId}/withdraw`)}
-          >
-            Take back the approval
-          </Action>
-        </div>
+        {canWork && (
+          <div className="buttons">
+            <Action
+              icon="undo"
+              onClick={() => send(`runs/${run!.runId}/withdraw`)}
+            >
+              Take back the approval
+            </Action>
+          </div>
+        )}
       </div>
     );
   }
@@ -284,11 +306,13 @@ function NextStep({ task, stage, runs }: NextStepProps) {
             {project === null ? "done" : "merged"}. {nameOf(task.startBy)} asked
             for that.
           </p>
-          <div className="buttons">
-            <Action onClick={() => send(`tasks/${task.id}/cancel-start`)}>
-              Do not start it
-            </Action>
-          </div>
+          {canWork && (
+            <div className="buttons">
+              <Action onClick={() => send(`tasks/${task.id}/cancel-start`)}>
+                Do not start it
+              </Action>
+            </div>
+          )}
         </div>
       </>
     );
@@ -314,22 +338,29 @@ function NextStep({ task, stage, runs }: NextStepProps) {
               This did not start by itself. {task.startProblem}
             </p>
           )}
-          {!run && !obstacle && (
+          {!run && !obstacle && !canWork && (
+            <p>
+              {waiting.length
+                ? `Waits for ${names}.`
+                : "Nobody has started this yet."}
+            </p>
+          )}
+          {!run && !obstacle && canWork && (
             <p>
               {waiting.length
                 ? `Waits for ${names}. You can start it now, and it begins by itself after that.`
                 : `${agent!.name} can start on this ${project === null ? "with a copy of the session’s files" : `in its own copy of ${project?.fullName ?? "the code"}`}.`}
             </p>
           )}
-          {obstacle && <p>{obstacle}</p>}
-          {project === undefined && projects.length > 0 && (
+          {obstacle && canWork && <p>{obstacle}</p>}
+          {canWork && project === undefined && projects.length > 0 && (
             <ProjectChoice
               projects={projects}
               value={undefined}
               onChange={session.setProject}
             />
           )}
-          {!isOpen && (
+          {!isOpen && canWork && (
             <div className="buttons">
               <Action
                 icon="play"

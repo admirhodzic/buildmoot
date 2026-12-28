@@ -7,6 +7,7 @@ import { FileChips } from "./Files.tsx";
 import { Icon } from "./icons.tsx";
 import { follow, sessionPath } from "./navigation.ts";
 import { nameOf } from "./recipient.ts";
+import { Owner, OwnerMenu } from "./RunOwner.tsx";
 import { AgentText } from "./Text.tsx";
 import {
   Action,
@@ -99,18 +100,19 @@ export function RunCard({ run }: { run: Run }) {
             <Diffstat changes={run.changes} />
           )}
           <Facts run={run} />
+          <Owner run={run} />
           <span className="space" />
-          {run.canRetry && (
+          {run.canRetry && session.canWork && (
             <Action onClick={() => session.send(`runs/${run.runId}/retry`)}>
               Try again
             </Action>
           )}
-          {!end && !run.stopping && !run.reviews && (
+          {!end && !run.stopping && !run.reviews && session.maySteer(run) && (
             <Action look="ghost" onClick={() => session.writeTo(run)}>
               Message
             </Action>
           )}
-          {!end && (
+          {!end && session.maySteer(run) && (
             <Action
               look="ghost"
               disabled={run.stopping}
@@ -119,6 +121,7 @@ export function RunCard({ run }: { run: Run }) {
               Stop
             </Action>
           )}
+          <OwnerMenu run={run} />
           {run.plan && end?.status === "done" && Boolean(end.tasks) && (
             <Action onClick={() => session.show({ name: "tasks" })}>
               Look at the plan
@@ -126,10 +129,10 @@ export function RunCard({ run }: { run: Run }) {
           )}
           {taskId && end && !run.plan && (
             <Action
-              look={isWaiting ? "primary" : "plain"}
+              look={isWaiting && session.canWork ? "primary" : "plain"}
               onClick={() => session.show({ name: "task", id: taskId })}
             >
-              {isWaiting
+              {isWaiting && session.canWork
                 ? work === "asks"
                   ? "Answer"
                   : "Review work"

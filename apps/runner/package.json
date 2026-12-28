@@ -6,6 +6,8 @@
   "type": "module",
   "dependencies": {
     "@buildmoot/db": "0.0.0",
-    "@buildmoot/shared": "0.0.0"
+    "@buildmoot/shared": "0.0.0",
+    "e2b": "2.68.0",
+    "ws": "8.23.4"
   }
 }

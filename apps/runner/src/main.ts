@@ -23,19 +23,15 @@ import {
 import { networkOf, providerUrl, reportError } from "@buildmoot/shared";
 import { agentKinds } from "./agents.ts";
 import { runCheckout } from "./checkout.ts";
-import {
-  createDockerSandbox,
-  dockerProblem,
-  dockerVersion,
-  removeExpiredSandboxes,
-} from "./docker.ts";
 import type { GitHubApp } from "./github.ts";
 import { beat, signOff } from "./heartbeat.ts";
 import { runMerge } from "./merge.ts";
 import { publish } from "./publish.ts";
 import { runAgent } from "./run.ts";
+import { sandboxesOf } from "./sandboxes.ts";
 
 const { env } = process;
+const provided = await sandboxesOf(env);
 const id = randomUUID();
 const pool = createPool();
 const stop = new AbortController();
@@ -55,7 +51,7 @@ const app: GitHubApp | null =
     : null;
 const vault = createVault(env.KEY_ENCRYPTION_KEY);
 const kinds = agentKinds(env);
-/** On this computer, for all workspaces together. Each sandbox can use up to 2 GB of memory. */
+/** For all workspaces together. On this computer, each sandbox can use up to 2 GB of memory. */
 const RUNS_AT_ONCE = Number(env.RUNS_AT_ONCE) || 3;
 const allow = (
   env.SANDBOX_ALLOW || "registry.npmjs.org,pypi.org,files.pythonhosted.org"
@@ -84,7 +80,7 @@ const sandboxes = {
   app,
   allow,
   stop: stop.signal,
-  createSandbox: createDockerSandbox,
+  createSandbox: provided.createSandbox,
 };
 const checkouts = repeat(1, async () => {
   const job = ready ? await claimCheckout(pool, id) : null;
@@ -94,7 +90,7 @@ const checkouts = repeat(1, async () => {
 });
 const runs = Array.from({ length: RUNS_AT_ONCE }, () =>
   repeat(1, async () => {
-    const job = ready ? await claimRun(pool, id) : null;
+    const job = ready ? await claimRun(pool, id, provided.price) : null;
     if (!job) return;
     await runAgent(job, {
       ...sandboxes,
@@ -148,7 +144,7 @@ const abandoned = repeat(10, async () => {
   await failAbandonedPublications(pool);
   await requeueAbandonedMerges(pool);
 });
-const cleanUp = repeat(600, () => removeExpiredSandboxes());
+const cleanUp = repeat(600, () => provided.removeExpired());
 if (!app)
   log(
     "warning",
@@ -159,13 +155,9 @@ if (!vault)
     "warning",
     "KEY_ENCRYPTION_KEY is not set, so the keys of workspaces cannot be opened",
   );
-void dockerVersion().then(
-  (version) => {
-    const problem = dockerProblem(version);
-    if (problem) log("warning", problem);
-  },
-  () => log("warning", "Docker is not available, so sandboxes cannot start"),
-);
+void provided.findProblem().then((problem) => {
+  if (problem) log("warning", problem);
+});
 
 await Promise.all([
   ...[heartbeat, checkouts, merges, publications, ...runs, abandoned, cleanUp],
